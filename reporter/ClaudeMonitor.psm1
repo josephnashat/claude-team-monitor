@@ -1,0 +1,262 @@
+Set-StrictMode -Version Latest
+
+$script:ReporterVersion = '1.0.0'
+$script:MaxStr = 500
+
+function Get-ReporterHome {
+    if ($env:CLAUDE_MONITOR_HOME) { return $env:CLAUDE_MONITOR_HOME }
+    return (Join-Path $env:LOCALAPPDATA 'ClaudeMonitor')
+}
+
+function Get-StateDir {
+    $d = Join-Path (Get-ReporterHome) 'state'
+    if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+    return $d
+}
+
+function Get-Prop {
+    # Safe nested property read under strict mode; returns $null when any step is missing.
+    param($Obj, [string[]]$Path)
+    $cur = $Obj
+    foreach ($p in $Path) {
+        if ($null -eq $cur) { return $null }
+        if ($cur -is [System.Collections.IDictionary]) {
+            if (-not $cur.Contains($p)) { return $null }
+            $cur = $cur[$p]
+        } else {
+            $prop = $cur.PSObject.Properties[$p]
+            if ($null -eq $prop) { return $null }
+            $cur = $prop.Value
+        }
+    }
+    return $cur
+}
+
+function ConvertTo-Str {
+    param($Value)
+    if ($null -eq $Value) { return $null }
+    $s = [string]$Value
+    if ($s.Length -gt $script:MaxStr) { $s = $s.Substring(0, $script:MaxStr) }
+    return $s
+}
+
+function Get-ClaudeAccount {
+    param([string]$ConfigDir)
+    try {
+        $default = Join-Path $env:USERPROFILE '.claude'
+        if ([string]::IsNullOrEmpty($ConfigDir)) { $ConfigDir = $default }
+        $trimmed = $ConfigDir.TrimEnd('\', '/')
+        if ($trimmed -ieq $default.TrimEnd('\', '/')) {
+            $file = Join-Path $env:USERPROFILE '.claude.json'
+        } else {
+            $file = Join-Path $ConfigDir '.claude.json'
+        }
+        if (-not (Test-Path -LiteralPath $file)) { return $null }
+        $j = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
+        $email = Get-Prop $j @('oauthAccount', 'emailAddress')
+        $uuid = Get-Prop $j @('oauthAccount', 'accountUuid')
+        if ($null -eq (Get-Prop $j @('oauthAccount'))) { return $null }
+        return @{ email = (ConvertTo-Str $email); uuid = (ConvertTo-Str $uuid) }
+    } catch {
+        return $null
+    }
+}
+
+function Read-HeadBranch {
+    param([string]$GitDir)
+    $head = Join-Path $GitDir 'HEAD'
+    if (-not (Test-Path -LiteralPath $head -PathType Leaf)) { return $null }
+    $t = (Get-Content -LiteralPath $head -Raw).Trim()
+    if ($t -match '^ref:\s*refs/heads/(.+)$') { return $Matches[1].Trim() }
+    if ($t -match '^ref:\s*(.+)$') { return $Matches[1].Trim() }
+    if ($t -match '^[0-9a-fA-F]{7,}$') { return $t.Substring(0, 7) }
+    return $null
+}
+
+function Get-GitBranch {
+    param([string]$Cwd)
+    try {
+        if ([string]::IsNullOrEmpty($Cwd)) { return $null }
+        $dir = $Cwd
+        while ($dir) {
+            $g = Join-Path $dir '.git'
+            if (Test-Path -LiteralPath $g -PathType Container) { return (Read-HeadBranch $g) }
+            if (Test-Path -LiteralPath $g -PathType Leaf) {
+                $t = (Get-Content -LiteralPath $g -Raw).Trim()
+                if ($t -match '^gitdir:\s*(.+)$') {
+                    $gd = $Matches[1].Trim()
+                    if (-not [IO.Path]::IsPathRooted($gd)) { $gd = Join-Path $dir $gd }
+                    return (Read-HeadBranch $gd)
+                }
+                return $null
+            }
+            $parent = Split-Path -Parent $dir
+            if ([string]::IsNullOrEmpty($parent) -or $parent -eq $dir) { break }
+            $dir = $parent
+        }
+        return $null
+    } catch {
+        return $null
+    }
+}
+
+function Find-LocalIp {
+    $ip = $null
+    try {
+        if (Get-Command Get-NetIPConfiguration -ErrorAction SilentlyContinue) {
+            $c = Get-NetIPConfiguration -ErrorAction Stop |
+                Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq 'Up' -and $_.IPv4Address } |
+                Select-Object -First 1
+            if ($c) { $ip = [string]@($c.IPv4Address)[0].IPAddress }
+        }
+    } catch { $ip = $null }
+    if (-not $ip) {
+        try {
+            $a = [System.Net.Dns]::GetHostAddresses([System.Net.Dns]::GetHostName()) |
+                Where-Object { $_.AddressFamily -eq 'InterNetwork' -and -not $_.ToString().StartsWith('169.254.') -and -not $_.ToString().StartsWith('127.') } |
+                Select-Object -First 1
+            if ($a) { $ip = $a.ToString() }
+        } catch { $ip = $null }
+    }
+    return $ip
+}
+
+function Get-DeviceContext {
+    $cache = $null
+    try { $cache = Join-Path (Get-StateDir) 'device.json' } catch { }
+    try {
+        if ($cache -and (Test-Path -LiteralPath $cache)) {
+            $age = (Get-Date) - (Get-Item -LiteralPath $cache).LastWriteTime
+            if ($age.TotalMinutes -lt 10) {
+                $j = Get-Content -LiteralPath $cache -Raw | ConvertFrom-Json
+                return @{ computer = (Get-Prop $j @('computer')); user = (Get-Prop $j @('user')); local_ip = (Get-Prop $j @('local_ip')) }
+            }
+        }
+    } catch { }
+    $d = @{ computer = (ConvertTo-Str $env:COMPUTERNAME); user = (ConvertTo-Str $env:USERNAME); local_ip = (Find-LocalIp) }
+    try { if ($cache) { $d | ConvertTo-Json -Compress | Set-Content -LiteralPath $cache -Encoding UTF8 } } catch { }
+    return $d
+}
+
+function New-ReportPayload {
+    param(
+        [Parameter(Mandatory)][string]$Event,
+        [psobject]$HookInput,
+        $Account,
+        $Device,
+        [string]$Reason
+    )
+    $cwd = Get-Prop $HookInput @('workspace', 'project_dir')
+    if (-not $cwd) { $cwd = Get-Prop $HookInput @('cwd') }
+    $project = $null
+    if ($cwd) { $project = Split-Path -Leaf ([string]$cwd).TrimEnd('\', '/') }
+
+    $payload = @{ v = $script:ReporterVersion; event = $Event }
+    if ($Reason) { $payload.reason = (ConvertTo-Str $Reason) }
+
+    if ($Account) {
+        $payload.account = @{ email = (ConvertTo-Str (Get-Prop $Account @('email'))); uuid = (ConvertTo-Str (Get-Prop $Account @('uuid'))) }
+    } else {
+        $payload.account = $null
+    }
+
+    $payload.session = @{
+        id         = (ConvertTo-Str (Get-Prop $HookInput @('session_id')))
+        title      = (ConvertTo-Str (Get-Prop $HookInput @('session_name')))
+        cwd        = (ConvertTo-Str $cwd)
+        project    = (ConvertTo-Str $project)
+        branch     = (ConvertTo-Str (Get-GitBranch ([string]$cwd)))
+        model      = (ConvertTo-Str (Get-Prop $HookInput @('model', 'id')))
+        cc_version = (ConvertTo-Str (Get-Prop $HookInput @('version')))
+    }
+
+    $payload.device = @{
+        computer = (ConvertTo-Str (Get-Prop $Device @('computer')))
+        user     = (ConvertTo-Str (Get-Prop $Device @('user')))
+        local_ip = (ConvertTo-Str (Get-Prop $Device @('local_ip')))
+    }
+
+    if ($Event -eq 'status') {
+        $in = Get-Prop $HookInput @('context_window', 'total_input_tokens')
+        $out = Get-Prop $HookInput @('context_window', 'total_output_tokens')
+        $cost = Get-Prop $HookInput @('cost', 'total_cost_usd')
+        if ($null -ne $in -or $null -ne $out -or $null -ne $cost) {
+            $u = @{}
+            if ($null -ne $in) { $u.input_tokens = [int64]$in }
+            if ($null -ne $out) { $u.output_tokens = [int64]$out }
+            if ($null -ne $cost) { $u.cost_usd = [double]$cost }
+            $payload.usage = $u
+        }
+        $limits = @{}
+        foreach ($w in 'five_hour', 'seven_day') {
+            $pct = Get-Prop $HookInput @('rate_limits', $w, 'used_percentage')
+            if ($null -eq $pct) { continue }
+            $win = @{ pct = [math]::Round([double]$pct, 1) }
+            $rs = Get-Prop $HookInput @('rate_limits', $w, 'resets_at')
+            if ($null -ne $rs) { $win.resets_at = [int64]$rs }
+            $limits[$w] = $win
+        }
+        if ($limits.Count -gt 0) { $payload.limits = $limits }
+    }
+    return $payload
+}
+
+function Test-ShouldSend {
+    param(
+        [Parameter(Mandatory)][string]$SessionId,
+        [Parameter(Mandatory)][hashtable]$Payload,
+        [datetime]$Now = (Get-Date)
+    )
+    $safe = ($SessionId -replace '[^A-Za-z0-9._-]', '_')
+    $file = Join-Path (Get-StateDir) ($safe + '.json')
+
+    $fh = Get-Prop $Payload @('limits', 'five_hour', 'pct')
+    $sd = Get-Prop $Payload @('limits', 'seven_day', 'pct')
+    $cur = @{
+        sent  = $Now.ToString('o')
+        event = [string](Get-Prop $Payload @('event'))
+        model = [string](Get-Prop $Payload @('session', 'model'))
+        title = [string](Get-Prop $Payload @('session', 'title'))
+        project = [string](Get-Prop $Payload @('session', 'project'))
+        five  = $(if ($null -ne $fh) { [int][math]::Floor([double]$fh) } else { $null })
+        seven = $(if ($null -ne $sd) { [int][math]::Floor([double]$sd) } else { $null })
+    }
+
+    $send = $true
+    if (Test-Path -LiteralPath $file) {
+        try {
+            $prev = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+            $last = [datetime]::Parse((Get-Prop $prev @('sent')), $null, [Globalization.DateTimeStyles]::RoundtripKind)
+            $send = (($Now - $last).TotalSeconds -ge 300)
+            if (-not $send) {
+                foreach ($k in 'event', 'model', 'title', 'project', 'five', 'seven') {
+                    if ([string](Get-Prop $prev @($k)) -ne [string]$cur[$k]) { $send = $true; break }
+                }
+            }
+        } catch { $send = $true }
+    }
+    if ($send) {
+        try { $cur | ConvertTo-Json -Compress | Set-Content -LiteralPath $file -Encoding UTF8 } catch { }
+    }
+    return $send
+}
+
+function Write-ReporterLog {
+    param([Parameter(Mandatory)][string]$Message)
+    try {
+        $home_ = Get-ReporterHome
+        if (-not (Test-Path -LiteralPath $home_)) { New-Item -ItemType Directory -Path $home_ -Force | Out-Null }
+        $log = Join-Path $home_ 'reporter.log'
+        if ((Test-Path -LiteralPath $log) -and (Get-Item -LiteralPath $log).Length -gt 1MB) {
+            $bytes = [IO.File]::ReadAllBytes($log)
+            $keep = 512KB
+            $tail = New-Object byte[] $keep
+            [Array]::Copy($bytes, $bytes.Length - $keep, $tail, 0, $keep)
+            [IO.File]::WriteAllBytes($log, $tail)
+        }
+        $line = '{0} {1}' -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'), $Message
+        [IO.File]::AppendAllText($log, $line + [Environment]::NewLine)
+    } catch { }
+}
+
+Export-ModuleMember -Function Get-ClaudeAccount, Get-GitBranch, Get-DeviceContext, New-ReportPayload, Test-ShouldSend, Write-ReporterLog, Get-ReporterHome
