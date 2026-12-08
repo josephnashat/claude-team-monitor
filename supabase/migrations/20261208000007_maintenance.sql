@@ -18,6 +18,7 @@ create or replace function public.weekly_summary(p_from timestamptz, p_to timest
 language plpgsql security definer set search_path = public as $$
 declare
   v_out text;
+  v_tz text;
   v_dev text;
   v_k int;
   r record;
@@ -109,8 +110,8 @@ begin
     select name, last_seen_at from devices
      where revoked_at is null and last_seen_at < p_now - make_interval(days => st.quiet_device_days)
   loop
-    perform enqueue_alert('quiet:' || r.name || ':' || to_char(r.last_seen_at, 'YYYY-MM-DD'),
-      E'\U0001F507 Device ' || r.name || ' has not reported since ' || to_char(r.last_seen_at, 'YYYY-MM-DD') || '.');
+    perform enqueue_alert('quiet:' || r.name || ':' || to_char(r.last_seen_at at time zone 'UTC', 'YYYY-MM-DD'),
+      E'\U0001F507 Device ' || r.name || ' has not reported since ' || to_char(r.last_seen_at at time zone 'UTC', 'YYYY-MM-DD') || '.');
   end loop;
 
   -- Retention (assignment_log is kept).
@@ -120,14 +121,19 @@ begin
   delete from alerts where sent_at is not null and sent_at < p_now - interval '30 days';
 
   -- Weekly summary.
-  v_local := p_now at time zone st.summary_tz;
-  if extract(dow from v_local)::int = st.summary_dow
-     and extract(hour from v_local)::int = st.summary_hour
-     and (st.last_summary_at is null or st.last_summary_at < p_now - interval '6 days') then
-    perform enqueue_alert('summary:' || to_char(v_local, 'YYYY-MM-DD'),
-      weekly_summary(p_now - interval '7 days', p_now));
-    update settings set last_summary_at = p_now where id = 1;
-  end if;
+  -- An invalid summary_tz must only skip the summary, not roll back the rest.
+  begin
+    v_local := p_now at time zone st.summary_tz;
+    if extract(dow from v_local)::int = st.summary_dow
+       and extract(hour from v_local)::int = st.summary_hour
+       and (st.last_summary_at is null or st.last_summary_at < p_now - interval '6 days') then
+      perform enqueue_alert('summary:' || to_char(v_local, 'YYYY-MM-DD'),
+        weekly_summary(p_now - interval '7 days', p_now));
+      update settings set last_summary_at = p_now where id = 1;
+    end if;
+  exception when invalid_parameter_value or undefined_object then
+    null;
+  end;
 end $$;
 
 create or replace function public.db_usage() returns table(bytes bigint, limit_bytes bigint)

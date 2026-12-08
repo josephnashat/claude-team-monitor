@@ -2,7 +2,7 @@ begin;
 create extension if not exists pgtap;
 \ir support/helpers.inc
 
-select plan(26);
+select plan(28);
 
 select tests.make_admin() as admin_id \gset
 select tests.make_account('main-1', 'm1@example.test', 'main') as main1 \gset
@@ -29,8 +29,12 @@ select is((select count(*)::int from assignment_log where account_id = :'main1' 
 select run_maintenance('2026-12-08 12:05+00');
 select is((select count(*)::int from assignment_log where account_id = :'main1' and reason = 'timeout'), 1,
   'timeout_marks_possibly_free: not repeated');
-select is((select count(*)::int from alerts where key like 'idle:' || :'main1' || '%'), 0,
-  'main_account_not_idle_alerted: no idle alert for main');
+
+-- main_account_not_idle_alerted: fresh, long not working, in_use main; only the kind filter excludes it
+select tests.make_account('main-2', 'm2@example.test', 'main') as main2 \gset
+update accounts set state = 'in_use', current_device_id = :'d1', state_since = '2026-12-08 06:00+00' where id = :'main2';
+insert into sessions (session_id, account_id, device_id, project, state, started_at, last_seen_at, last_working_at)
+  values ('s-main2', :'main2', :'d1', 'proj', 'idle', '2026-12-08 06:00+00', '2026-12-08 11:50+00', null);
 
 -- idle_backup_alert_once
 update accounts set state = 'in_use', current_device_id = :'d1', current_project = 'proj', state_since = '2026-12-08 06:00+00'
@@ -44,6 +48,9 @@ select is((select count(*)::int from alerts where key = 'idle:' || :'bak1' || ':
 select is((select message from alerts where key like 'idle:' || :'bak1' || '%'),
   E'\U0001F4A4 backup-1 has been idle on pc-1 for 4h while assigned.', 'idle_backup_alert_once: message');
 select is((select state from accounts where id = :'bak1'), 'in_use', 'idle_backup_alert_once: still in_use');
+
+select is((select count(*)::int from alerts where key like 'idle:' || :'main2' || '%'), 0,
+  'main_account_not_idle_alerted: no idle alert for in_use main');
 
 -- recently working backup is not idle-alerted
 update accounts set state = 'in_use', current_device_id = :'d1', state_since = '2026-12-08 06:00+00' where id = :'bak2';
@@ -96,6 +103,15 @@ select matches(weekly_summary('2026-12-01+00', '2026-12-08+00'), 'backup-1 \(bac
   'weekly_summary_lines: backup line');
 select matches(weekly_summary('2026-12-01+00', '2026-12-08+00'), 'Ran out most: pc-1 \(1 times\)$',
   'weekly_summary_lines: ran out most');
+
+-- invalid summary_tz must not abort the rest of maintenance
+select tests.make_account('main-3', 'm3@example.test', 'main') as main3 \gset
+update accounts set state = 'in_use', state_since = '2026-12-01+00' where id = :'main3';
+insert into sessions (session_id, account_id, started_at, last_seen_at)
+  values ('s-main3', :'main3', '2026-12-01+00', '2026-12-01+00');
+update settings set summary_tz = 'Not/AZone' where id = 1;
+select lives_ok($$select run_maintenance('2026-12-08 12:00+00')$$, 'bad_summary_tz: run_maintenance does not raise');
+select is((select state from accounts where id = :'main3'), 'possibly_free', 'bad_summary_tz: timeout still applied');
 
 -- summary_enqueued_once_at_configured_hour (Sunday 2026-12-13 20:30 UTC)
 update settings set summary_dow = 0, summary_hour = 20, summary_tz = 'UTC', last_summary_at = null where id = 1;
