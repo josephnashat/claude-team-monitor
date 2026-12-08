@@ -312,4 +312,14 @@ function Add-ReportToOutbox {
     Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $send + '"'), ('"' + $file + '"')
 }
 
-Export-ModuleMember -Function Get-ClaudeAccount, Get-GitBranch, Get-DeviceContext, New-ReportPayload, Test-ShouldSend, Write-ReporterLog, Get-ReporterHome, Read-ReporterConfig, Read-StdinJson, Add-ReportToOutbox
+function Invoke-ReportCall {
+    # Synchronous POST of one payload to the report() RPC; returns the server's result.
+    param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)]$Payload)
+    $body = @{ p_token = $Config.device_token; p_payload = $Payload } | ConvertTo-Json -Depth 8 -Compress
+    $headers = @{ apikey = $Config.anon_key; Authorization = 'Bearer ' + $Config.anon_key }
+    $uri = ([string]$Config.supabase_url).TrimEnd('/') + '/rest/v1/rpc/report'
+    return (Invoke-RestMethod -Uri $uri -Method Post -Headers $headers -TimeoutSec 5 `
+        -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)))
+}
+
+Export-ModuleMember -Function Get-Prop, Invoke-ReportCall, Get-ClaudeAccount, Get-GitBranch, Get-DeviceContext, New-ReportPayload, Test-ShouldSend, Write-ReporterLog, Get-ReporterHome, Read-ReporterConfig, Read-StdinJson, Add-ReportToOutbox
