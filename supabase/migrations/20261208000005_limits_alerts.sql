@@ -54,7 +54,7 @@ begin
   select * into st from account_status where account_id = p_account;
 
   foreach w in array array['five_hour', 'seven_day'] loop
-    hit := jsonb_typeof(lim->w) = 'object' and (lim->w->>'pct')::numeric >= 100;
+    hit := coalesce(jsonb_typeof(lim->w) = 'object' and (lim->w->>'pct')::numeric >= 100, false);
     continue when not hit;
     any_hit := true;
     rs := coalesce(to_timestamp((lim->w->>'resets_at')::double precision),

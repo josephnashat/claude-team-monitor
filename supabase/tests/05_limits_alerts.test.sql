@@ -2,7 +2,7 @@ begin;
 create extension if not exists pgtap;
 \ir support/helpers.inc
 
-select plan(22);
+select plan(27);
 
 select tests.make_admin() as admin_id \gset
 select tests.make_account('Main 1', 'main1@example.test', 'main') as m1 \gset
@@ -138,6 +138,27 @@ reset role;
 select tests.as_user(gen_random_uuid(), 'aal2');
 select throws_ok($$select * from next_backup()$$, '42501', null, 'next_backup is admin-gated');
 reset role;
+
+-- no-limits payload and one-window payload fabricate nothing
+select tests.make_account('Main 3', 'main3@example.test', 'main') as m3 \gset
+select tests.make_account('Main 4', 'main4@example.test', 'main') as m4 \gset
+select tests.as_anon();
+select tests.rep(:'tok1', tests.pl('prompt', 'main3@example.test')) as r \gset
+reset role;
+select is((select count(*)::int from limit_events where account_id = :'m3'), 0, 'no-limits payload: no limit_events');
+select is((select count(*)::int from alerts where key like '%' || :'m3' || '%'), 0, 'no-limits payload: no alerts');
+select tests.as_anon();
+select tests.rep(:'tok1', tests.pl('status', 'main3@example.test',
+  '{"limits":{"five_hour":{"pct":50,"resets_at":1797000000}}}'::jsonb)) as r \gset
+select tests.rep(:'tok1', tests.pl('status', 'main3@example.test',
+  '{"limits":{"seven_day":{"pct":50,"resets_at":1797000000}}}'::jsonb)) as r \gset
+reset role;
+select is((select count(*)::int from limit_events where account_id = :'m3'), 0, 'one-window payload under 100: no limit_events');
+select is((select count(*)::int from alerts where key like '%' || :'m3' || '%'), 0, 'one-window payload under 100: no alerts');
+select tests.as_anon();
+select tests.rep(:'tok1', tests.pl('stop_failure', 'main4@example.test', '{"reason":"rate_limit"}')) as r \gset
+reset role;
+select is((select string_agg(win, ',') from limit_events where account_id = :'m4'), 'unknown', 'rate_limit with no limits on fresh account: exactly one unknown row');
 
 select * from finish();
 rollback;
