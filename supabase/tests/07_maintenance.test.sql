@@ -2,7 +2,7 @@ begin;
 create extension if not exists pgtap;
 \ir support/helpers.inc
 
-select plan(28);
+select plan(30);
 
 select tests.make_admin() as admin_id \gset
 select tests.make_account('main-1', 'm1@example.test', 'main') as main1 \gset
@@ -112,6 +112,14 @@ insert into sessions (session_id, account_id, started_at, last_seen_at)
 update settings set summary_tz = 'Not/AZone' where id = 1;
 select lives_ok($$select run_maintenance('2026-12-08 12:00+00')$$, 'bad_summary_tz: run_maintenance does not raise');
 select is((select state from accounts where id = :'main3'), 'possibly_free', 'bad_summary_tz: timeout still applied');
+
+-- header dates follow summary_tz (invalid tz falls back to UTC)
+update settings set summary_tz = 'Africa/Cairo' where id = 1;
+select matches(weekly_summary('2026-11-29+00', '2026-12-06 23:30+00'), '^.* 2026-11-29.2026-12-07',
+  'weekly_summary_header: dates in summary_tz');
+update settings set summary_tz = 'Not/AZone' where id = 1;
+select matches(weekly_summary('2026-11-29+00', '2026-12-06 23:30+00'), '^.* 2026-11-29.2026-12-06',
+  'weekly_summary_header: invalid tz falls back to UTC');
 
 -- summary_enqueued_once_at_configured_hour (Sunday 2026-12-13 20:30 UTC)
 update settings set summary_dow = 0, summary_hour = 20, summary_tz = 'UTC', last_summary_at = null where id = 1;

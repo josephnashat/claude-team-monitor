@@ -23,7 +23,14 @@ declare
   v_k int;
   r record;
 begin
-  v_out := E'\U0001F4CA Weekly Claude usage ' || to_char(p_from, 'YYYY-MM-DD') || E'\u2013' || to_char(p_to, 'YYYY-MM-DD');
+  select summary_tz into v_tz from settings where id = 1;
+  begin
+    perform now() at time zone v_tz;
+  exception when invalid_parameter_value then
+    v_tz := 'UTC';
+  end;
+  v_out := E'\U0001F4CA Weekly Claude usage ' || to_char(p_from at time zone v_tz, 'YYYY-MM-DD')
+    || E'\u2013' || to_char(p_to at time zone v_tz, 'YYYY-MM-DD');
 
   for r in
     select a.label, a.kind,
@@ -131,8 +138,8 @@ begin
         weekly_summary(p_now - interval '7 days', p_now));
       update settings set last_summary_at = p_now where id = 1;
     end if;
-  exception when invalid_parameter_value or undefined_object then
-    null;
+  exception when invalid_parameter_value then
+    raise warning 'weekly summary skipped: %', sqlerrm;
   end;
 end $$;
 
