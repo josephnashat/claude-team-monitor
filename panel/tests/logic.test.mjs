@@ -1,7 +1,7 @@
 process.env.TZ = 'UTC';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc } from '../js/logic.js';
+import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt } from '../js/logic.js';
 
 const now = new Date('2026-12-08T12:00:00Z');
 const minAgo = (m) => new Date(now.getTime() - m * 60000).toISOString();
@@ -83,4 +83,12 @@ test('esc', () => {
   assert.equal(esc('<b>'), '&lt;b&gt;');
   assert.equal(esc(`&"'`), '&amp;&quot;&#39;');
   assert.equal(esc(null), '');
+});
+
+test('semverLt compares numerically', () => {
+  assert.equal(semverLt('0.9.0', '1.0.0'), true);
+  assert.equal(semverLt('1.10.0', '1.9.0'), false);
+  assert.equal(semverLt('1.0.0', '1.0.0'), false);
+  assert.equal(semverLt('1.0', '1.0.1'), true);
+  assert.equal(semverLt(null, '1.0.0'), true);
 });

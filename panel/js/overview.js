@@ -1,13 +1,23 @@
 import { db } from './db.js';
 import { h } from './dom.js';
-import { liveState, limitView, forecast, ago } from './logic.js';
+import { liveState, limitView, forecast, ago, semverLt } from './logic.js';
 
 const LIVE_WINDOW_MS = 10 * 60000;
 const SAMPLE_WINDOW_MS = 6 * 3600000;
 const ETA_ALERT_HOURS = 12;
 const ACCOUNT_STATE = { free: 'free', in_use: 'in use', possibly_free: 'possibly free' };
 
+const LOAD_TIMEOUT_MS = 10000;
+
 let cleanup = null;
+
+function withTimeout(promise, ms) {
+  let t;
+  const timeout = new Promise((_, reject) => {
+    t = setTimeout(() => reject(new Error(`request timed out after ${ms / 1000} s`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(t));
+}
 
 export function stopOverview() {
   if (cleanup) cleanup();
@@ -18,7 +28,7 @@ async function load() {
   const now = Date.now();
   const since = new Date(now - LIVE_WINDOW_MS).toISOString();
   const samplesSince = new Date(now - SAMPLE_WINDOW_MS).toISOString();
-  const [accounts, status, sessions, devices, samples, settings, next] = await Promise.all([
+  const [accounts, status, sessions, devices, samples, settings, next] = await withTimeout(Promise.all([
     db.from('accounts').select('*').order('label'),
     db.from('account_status').select('*'),
     db.from('sessions').select('*').neq('state', 'ended').gte('last_seen_at', since),
@@ -26,8 +36,8 @@ async function load() {
     db.from('limit_samples').select('account_id, at, five_hour_pct, seven_day_pct').gte('at', samplesSince),
     db.from('settings').select('*').eq('id', 1).maybeSingle(),
     db.rpc('next_backup'),
-  ]);
-  for (const r of [accounts, status, sessions, devices, samples, next]) if (r.error) throw r.error;
+  ]), LOAD_TIMEOUT_MS);
+  for (const r of [accounts, status, sessions, devices, samples, settings, next]) if (r.error) throw r.error;
   return {
     now: new Date(now),
     accounts: accounts.data, status: status.data, sessions: sessions.data,
@@ -43,13 +53,6 @@ function byKey(rows, key) {
     m.get(r[key]).push(r);
   }
   return m;
-}
-
-function semverLt(a, b) {
-  const p = (v) => String(v || '').split('.').map((x) => parseInt(x, 10) || 0);
-  const [x, y] = [p(a), p(b)];
-  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0);
-  return false;
 }
 
 function bar(pct, resetsAt, reportedAt, now) {
@@ -173,15 +176,29 @@ export function renderOverview(main) {
   let busy = false;
   let again = false;
 
+  let loaded = false;
+  let errBanner = null;
+
+  function showError(e) {
+    if (!loaded) {
+      main.replaceChildren(h('div', { class: 'load-error' },
+        h('p', { class: 'error', role: 'alert' }, `Could not load data: ${e.message}`),
+        h('button', { type: 'button', onclick: () => { main.replaceChildren(h('p', { class: 'muted' }, 'Loading...')); refresh(); } }, 'Retry')));
+      return;
+    }
+    if (!errBanner) errBanner = h('div', { class: 'banner', role: 'alert' });
+    errBanner.textContent = `Refresh failed: ${e.message}`;
+    if (!errBanner.isConnected) main.prepend(errBanner);
+  }
+
   async function refresh() {
     if (busy) { again = true; return; }
     busy = true;
     try {
       const d = await load();
-      if (alive) draw(main, d);
+      if (alive) { draw(main, d); loaded = true; errBanner = null; }
     } catch (e) {
-      if (alive && !main.firstChild) main.replaceChildren(h('p', { class: 'error' }, `Could not load data: ${e.message}`));
-      else if (alive) main.prepend(h('div', { class: 'banner', role: 'alert' }, `Refresh failed: ${e.message}`));
+      if (alive) showError(e);
     } finally {
       busy = false;
       if (again && alive) { again = false; refresh(); }
