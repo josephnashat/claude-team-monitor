@@ -1,0 +1,207 @@
+import { db } from './db.js';
+import { h } from './dom.js';
+import { liveState, limitView, forecast, ago } from './logic.js';
+
+const LIVE_WINDOW_MS = 10 * 60000;
+const SAMPLE_WINDOW_MS = 6 * 3600000;
+const ETA_ALERT_HOURS = 12;
+const ACCOUNT_STATE = { free: 'free', in_use: 'in use', possibly_free: 'possibly free' };
+
+let cleanup = null;
+
+export function stopOverview() {
+  if (cleanup) cleanup();
+  cleanup = null;
+}
+
+async function load() {
+  const now = Date.now();
+  const since = new Date(now - LIVE_WINDOW_MS).toISOString();
+  const samplesSince = new Date(now - SAMPLE_WINDOW_MS).toISOString();
+  const [accounts, status, sessions, devices, samples, settings, next] = await Promise.all([
+    db.from('accounts').select('*').order('label'),
+    db.from('account_status').select('*'),
+    db.from('sessions').select('*').neq('state', 'ended').gte('last_seen_at', since),
+    db.from('devices').select('*').is('revoked_at', null).order('name'),
+    db.from('limit_samples').select('account_id, at, five_hour_pct, seven_day_pct').gte('at', samplesSince),
+    db.from('settings').select('*').eq('id', 1).maybeSingle(),
+    db.rpc('next_backup'),
+  ]);
+  for (const r of [accounts, status, sessions, devices, samples, next]) if (r.error) throw r.error;
+  return {
+    now: new Date(now),
+    accounts: accounts.data, status: status.data, sessions: sessions.data,
+    devices: devices.data, samples: samples.data, settings: settings.data,
+    next: next.data?.[0] || null,
+  };
+}
+
+function byKey(rows, key) {
+  const m = new Map();
+  for (const r of rows) {
+    if (!m.has(r[key])) m.set(r[key], []);
+    m.get(r[key]).push(r);
+  }
+  return m;
+}
+
+function semverLt(a, b) {
+  const p = (v) => String(v || '').split('.').map((x) => parseInt(x, 10) || 0);
+  const [x, y] = [p(a), p(b)];
+  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0);
+  return false;
+}
+
+function bar(pct, resetsAt, reportedAt, now) {
+  const v = limitView(pct, resetsAt, reportedAt, now);
+  const fill = h('span');
+  if (v.pct != null) fill.style.width = `${Math.max(0, Math.min(100, v.pct))}%`;
+  const cls = v.pct == null ? 'bar none' : v.pct >= 90 ? 'bar hot' : v.pct >= 70 ? 'bar warm' : 'bar';
+  return h('div', { class: 'limit' }, h('div', { class: cls }, fill), h('small', null, v.label));
+}
+
+function forecastText(f) {
+  if (f.kind === 'eta') return f.hours <= 0 ? 'full now' : `full in ~${f.hours} h`;
+  if (f.kind === 'safe') return 'safe until reset';
+  return '-';
+}
+
+function enrich(d) {
+  const sessionsBy = byKey(d.sessions, 'account_id');
+  const statusBy = new Map(d.status.map((s) => [s.account_id, s]));
+  const samplesBy = byKey(d.samples, 'account_id');
+  const devicesBy = new Map(d.devices.map((x) => [x.id, x]));
+  return d.accounts.map((a) => {
+    const sess = sessionsBy.get(a.id) || [];
+    const st = statusBy.get(a.id) || {};
+    const state = liveState(sess, d.now);
+    const live = sess.filter((s) => liveState([s], d.now) !== 'offline')
+      .sort((p, q) => (p.state === 'working') !== (q.state === 'working')
+        ? (p.state === 'working' ? -1 : 1)
+        : new Date(q.last_seen_at) - new Date(p.last_seen_at));
+    const lastSeen = sess.reduce((m, s) => Math.max(m, new Date(s.last_seen_at)), 0)
+      || (st.reported_at ? new Date(st.reported_at).getTime() : 0);
+    const dev = devicesBy.get(a.current_device_id);
+    const fc = forecast(samplesBy.get(a.id), 'seven_day_pct', st.seven_day_resets_at, d.now);
+    return { a, st, state, top: live[0], extra: live.length - 1, lastSeen, dev, fc };
+  });
+}
+
+const COLS = ['Account', 'State', 'Device / user', 'Project', 'Session', 'Weekly', '5-hour', 'Forecast', 'Now', 'Last seen'];
+
+function row(r, now) {
+  const { a, st, top: s } = r;
+  const device = [r.dev?.name || s?.computer, s?.win_user].filter(Boolean).join(' · ');
+  const cells = [
+    h('td', { 'data-label': COLS[0] },
+      h('a', { href: `#account-${encodeURIComponent(a.id)}`, class: 'label' }, a.label),
+      a.owner ? h('small', null, a.owner) : null),
+    h('td', { 'data-label': COLS[1] }, h('span', { class: `badge ${r.state}` }, r.state)),
+    h('td', { 'data-label': COLS[2] }, device || '-'),
+    h('td', { 'data-label': COLS[3] }, s?.project || a.current_project || '-'),
+    h('td', { 'data-label': COLS[4], class: 'title' }, s?.title || '-',
+      r.extra > 0 ? h('small', null, `+${r.extra} more session${r.extra > 1 ? 's' : ''}`) : null),
+    h('td', { 'data-label': COLS[5] }, bar(st.seven_day_pct, st.seven_day_resets_at, st.reported_at, now)),
+    h('td', { 'data-label': COLS[6] }, bar(st.five_hour_pct, st.five_hour_resets_at, st.reported_at, now)),
+    h('td', { 'data-label': COLS[7] }, forecastText(r.fc)),
+    h('td', { 'data-label': COLS[8] }, ACCOUNT_STATE[a.state] || a.state,
+      h('small', null, ago(a.state_since, now))),
+    h('td', { 'data-label': COLS[9] }, r.lastSeen ? ago(r.lastSeen, now) : 'never'),
+  ];
+  return h('tr', null, ...cells);
+}
+
+function table(title, rows, now) {
+  return h('section', null,
+    h('h2', null, title, h('span', { class: 'count' }, rows.length)),
+    rows.length === 0 ? h('p', { class: 'muted' }, 'No accounts.') :
+      h('table', null,
+        h('thead', null, h('tr', null, COLS.map((c) => h('th', { scope: 'col' }, c)))),
+        h('tbody', null, rows.map((r) => row(r, now)))));
+}
+
+function nextBackupCard(d, rows) {
+  const risky = rows.filter((r) => r.a.kind === 'main' && r.fc.kind === 'eta' && r.fc.hours < ETA_ALERT_HOURS);
+  return h('section', { class: 'card' },
+    h('h2', null, 'Next backup'),
+    d.next
+      ? h('p', { class: 'next' }, h('strong', null, d.next.label), h('span', { class: 'muted' }, ` ${d.next.reason}`))
+      : h('p', { class: 'muted' }, 'No free backup account available.'),
+    risky.length
+      ? h('ul', { class: 'risk' }, risky.map((r) =>
+        h('li', null, h('strong', null, r.a.label), ` on track to hit its weekly limit in ~${r.fc.hours} h`)))
+      : h('p', { class: 'muted' }, `No main account forecast to hit its limit within ${ETA_ALERT_HOURS} h.`));
+}
+
+function warnings(d) {
+  const out = [];
+  const min = d.settings?.min_reporter_version;
+  const quietDays = d.settings?.quiet_device_days ?? 7;
+  for (const v of d.devices) {
+    const name = v.name;
+    if (v.warn_unidentified_at && d.now - new Date(v.warn_unidentified_at) < 86400000) {
+      out.push(`${name}: reported an unidentified Claude account (${ago(v.warn_unidentified_at, d.now)}). Check the reporter on that PC.`);
+    }
+    if (v.warn_no_limits) out.push(`${name}: no limit data is arriving. Check the status line setup.`);
+    if (min && v.reporter_version && semverLt(v.reporter_version, min)) {
+      out.push(`${name}: reporter ${v.reporter_version} is outdated (minimum ${min}). Reinstall it.`);
+    }
+    if (v.last_seen_at && d.now - new Date(v.last_seen_at) > quietDays * 86400000) {
+      out.push(`${name}: quiet, last report ${ago(v.last_seen_at, d.now)}.`);
+    }
+  }
+  return out.length
+    ? h('section', { class: 'banners' }, out.map((t) => h('div', { class: 'banner', role: 'status' }, t)))
+    : null;
+}
+
+function draw(main, d) {
+  const rows = enrich(d);
+  main.replaceChildren(...[
+    h('h1', null, 'Overview', h('small', { class: 'muted stamp' }, `updated ${d.now.toLocaleTimeString('en-GB')}`)),
+    warnings(d),
+    nextBackupCard(d, rows),
+    table('Main', rows.filter((r) => r.a.kind === 'main'), d.now),
+    table('Backups', rows.filter((r) => r.a.kind === 'backup'), d.now),
+  ].filter(Boolean));
+}
+
+export function renderOverview(main) {
+  stopOverview();
+  let alive = true;
+  let timer = null;
+  let busy = false;
+  let again = false;
+
+  async function refresh() {
+    if (busy) { again = true; return; }
+    busy = true;
+    try {
+      const d = await load();
+      if (alive) draw(main, d);
+    } catch (e) {
+      if (alive && !main.firstChild) main.replaceChildren(h('p', { class: 'error' }, `Could not load data: ${e.message}`));
+      else if (alive) main.prepend(h('div', { class: 'banner', role: 'alert' }, `Refresh failed: ${e.message}`));
+    } finally {
+      busy = false;
+      if (again && alive) { again = false; refresh(); }
+    }
+  }
+  const debounced = () => { clearTimeout(timer); timer = setTimeout(refresh, 1000); };
+
+  main.replaceChildren(h('p', { class: 'muted' }, 'Loading...'));
+  const channel = db.channel('overview');
+  for (const table of ['accounts', 'account_status', 'sessions', 'devices']) {
+    channel.on('postgres_changes', { event: '*', schema: 'public', table }, debounced);
+  }
+  channel.subscribe();
+  const poll = setInterval(refresh, 30000);
+  refresh();
+
+  cleanup = () => {
+    alive = false;
+    clearTimeout(timer);
+    clearInterval(poll);
+    db.removeChannel(channel);
+  };
+}
