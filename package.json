@@ -1,0 +1,13 @@
+{
+  "name": "claude-agent-monitor",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "test:db": "supabase test db",
+    "test:panel": "node --test panel/tests",
+    "test:reporter": "powershell -NoProfile -Command \"Import-Module Pester -MinimumVersion 5.5; Invoke-Pester reporter/tests -CI\""
+  },
+  "devDependencies": {
+    "supabase": "^3.5.0"
+  }
+}

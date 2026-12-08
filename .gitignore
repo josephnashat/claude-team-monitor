@@ -4,3 +4,6 @@ supabase/.temp/
 supabase/.branches/
 .env
 *.local.*
+
+# local DB / editor noise
+*.log
