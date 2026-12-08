@@ -1,0 +1,30 @@
+param([Parameter(Mandatory)][ValidateSet('session_start', 'prompt', 'stop', 'stop_failure', 'session_end')][string]$Event)
+# Claude Code hook: queue a payload. Never throws, never prints.
+try {
+    Import-Module (Join-Path $PSScriptRoot 'ClaudeMonitor.psm1') -Force
+    $in = Read-StdinJson
+    $cfg = Read-ReporterConfig
+    if ($cfg) {
+        # Candidate property paths holding the reason / failure type, first non-empty wins.
+        $paths = switch ($Event) {
+            'session_end'  { , @('reason') }
+            'stop_failure' { @(, @('reason')) + @(, @('error_type')) + @(, @('error', 'type')) }
+            default        { @() }
+        }
+        $reason = $null
+        foreach ($path in $paths) {
+            $v = $in
+            foreach ($k in $path) {
+                $prop = if ($null -ne $v) { $v.PSObject.Properties[$k] } else { $null }
+                $v = if ($prop) { $prop.Value } else { $null }
+            }
+            if ($v) { $reason = [string]$v; break }
+        }
+        $acct = Get-ClaudeAccount -ConfigDir $cfg.config_dir
+        $payload = New-ReportPayload -Event $Event -HookInput $in -Account $acct -Device (Get-DeviceContext) -Reason $reason
+        Add-ReportToOutbox -Payload $payload
+    }
+} catch {
+    Write-ReporterLog ("hook error: " + $_.Exception.Message)
+}
+exit 0

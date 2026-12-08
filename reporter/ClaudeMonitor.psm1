@@ -280,4 +280,36 @@ function Write-ReporterLog {
     } catch { }
 }
 
-Export-ModuleMember -Function Get-ClaudeAccount, Get-GitBranch, Get-DeviceContext, New-ReportPayload, Test-ShouldSend, Write-ReporterLog, Get-ReporterHome
+function Read-ReporterConfig {
+    $f = Join-Path (Get-ReporterHome) 'config.json'
+    if (-not (Test-Path -LiteralPath $f)) { return $null }
+    return (Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json)
+}
+
+function Read-StdinJson {
+    # Reads all of stdin as UTF-8 and parses it; returns an empty object when absent or invalid.
+    $empty = [pscustomobject]@{}
+    try {
+        [Console]::InputEncoding = [Text.Encoding]::UTF8
+        $raw = [Console]::In.ReadToEnd()
+        if ([string]::IsNullOrWhiteSpace($raw)) { return $empty }
+        $j = $raw | ConvertFrom-Json
+        if ($null -eq $j) { return $empty }
+        return $j
+    } catch { return $empty }
+}
+
+function Add-ReportToOutbox {
+    # Writes the payload to outbox\<guid>.json (UTF-8, no BOM) and starts the detached sender.
+    param([Parameter(Mandatory)][hashtable]$Payload)
+    $dir = Join-Path (Get-ReporterHome) 'outbox'
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $file = Join-Path $dir ([guid]::NewGuid().ToString('N') + '.json')
+    $json = $Payload | ConvertTo-Json -Depth 6 -Compress
+    [IO.File]::WriteAllText($file, $json, (New-Object Text.UTF8Encoding $false))
+    if ($env:CLAUDE_MONITOR_NO_SPAWN) { return }   # test seam: skip the detached sender
+    $send = Join-Path $PSScriptRoot 'send.ps1'
+    Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $send + '"'), ('"' + $file + '"')
+}
+
+Export-ModuleMember -Function Get-ClaudeAccount, Get-GitBranch, Get-DeviceContext, New-ReportPayload, Test-ShouldSend, Write-ReporterLog, Get-ReporterHome, Read-ReporterConfig, Read-StdinJson, Add-ReportToOutbox

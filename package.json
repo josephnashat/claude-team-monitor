@@ -5,7 +5,7 @@
   "scripts": {
     "test:db": "supabase test db",
     "test:panel": "node --test panel/tests",
-    "test:reporter": "powershell -NoProfile -Command \"Import-Module Pester -MinimumVersion 5.5; Invoke-Pester reporter/tests -CI\""
+    "test:reporter": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"Import-Module Pester -MinimumVersion 5.5; Invoke-Pester reporter/tests -CI\""
   },
   "devDependencies": {
     "supabase": "^3.5.0"
