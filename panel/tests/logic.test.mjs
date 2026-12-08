@@ -1,7 +1,7 @@
 process.env.TZ = 'UTC';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt } from '../js/logic.js';
+import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView } from '../js/logic.js';
 
 const now = new Date('2026-12-08T12:00:00Z');
 const minAgo = (m) => new Date(now.getTime() - m * 60000).toISOString();
@@ -96,4 +96,37 @@ test('semverLt compares numerically', () => {
   assert.equal(semverLt('1.0.0', '1.0.0'), false);
   assert.equal(semverLt('1.0', '1.0.1'), true);
   assert.equal(semverLt(null, '1.0.0'), true);
+});
+
+test('liveState: working with no Stop for 2 x idle_alert_hours counts as idle', () => {
+  const hAgo = (hrs) => minAgo(hrs * 60);
+  assert.equal(liveState([sess('working', 1, { last_working_at: hAgo(7) })], now, 3), 'idle');
+  assert.equal(liveState([sess('working', 1, { last_working_at: hAgo(5) })], now, 3), 'working');
+  assert.equal(liveState([sess('working', 1, { last_working_at: hAgo(7) })], now, 4), 'working');
+  // default idle_alert_hours is 3
+  assert.equal(liveState([sess('working', 1, { last_working_at: hAgo(7) })], now), 'idle');
+  assert.equal(liveState([sess('working', 1, { last_working_at: null })], now), 'working');
+});
+
+test('demandView picks the period and sorts counts', () => {
+  const rows = [
+    { days: 30, kind: 'device', key: 'pc-1', n: 1200 },
+    { days: 30, kind: 'device', key: 'pc-2', n: 3 },
+    { days: 30, kind: 'account', key: 'Main 1', n: 1203 },
+    { days: 30, kind: 'week', key: '2026-12-07', n: 1203 },
+    { days: 90, kind: 'device', key: 'pc-1', n: 1300 },
+    { days: 90, kind: 'device', key: 'pc-2', n: 3 },
+    { days: 90, kind: 'account', key: 'Main 1', n: 1303 },
+    { days: 90, kind: 'week', key: '2026-10-05', n: 100 },
+    { days: 90, kind: 'week', key: '2026-12-07', n: 1203 },
+  ];
+  const v30 = demandView(rows, 30);
+  assert.equal(v30.total, 1203);
+  assert.deepEqual(v30.devices, [['pc-1', 1200], ['pc-2', 3]]);
+  assert.deepEqual(v30.accounts, [['Main 1', 1203]]);
+  assert.deepEqual([...v30.weeks], [['2026-12-07', 1203]]);
+  const v90 = demandView(rows, 90);
+  assert.equal(v90.total, 1303);
+  assert.equal(v90.weeks.get('2026-10-05'), 100);
+  assert.deepEqual(demandView(null, 30), { total: 0, devices: [], accounts: [], weeks: new Map() });
 });

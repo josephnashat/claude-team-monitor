@@ -7,12 +7,16 @@ const FORECAST_WINDOW_MS = 6 * HOUR;
 const ms = (d) => (d instanceof Date ? d : new Date(d)).getTime();
 const round1 = (n) => Math.round(n * 10) / 10;
 
-export function liveState(sessions, now) {
+// A 'working' session whose last prompt is older than 2 x idle_alert_hours is idle: pressing
+// Esc ends a turn without the Stop hook, so the server never hears that it stopped.
+export function liveState(sessions, now, idleAlertHours = 3) {
+  const staleMs = 2 * (Number(idleAlertHours) || 3) * HOUR;
   const states = new Set();
   for (const s of sessions || []) {
     if (s.state === 'ended') continue;
     if (ms(now) - ms(s.last_seen_at) > OFFLINE_AFTER_MS) continue;
-    states.add(s.state);
+    const stale = s.state === 'working' && s.last_working_at != null && ms(now) - ms(s.last_working_at) > staleMs;
+    states.add(stale ? 'idle' : s.state);
   }
   if (states.has('working')) return 'working';
   if (states.has('limited')) return 'limited';
@@ -107,4 +111,18 @@ export function semverLt(a, b) {
   const [x, y] = [parts(a), parts(b)];
   for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0);
   return false;
+}
+
+// Demand view data for one period from demand_summary() rows ({ days, kind, key, n }).
+export function demandView(rows, days) {
+  const pick = (kind) => (rows || []).filter((r) => r.days === days && r.kind === kind)
+    .map((r) => [r.key, Number(r.n)]);
+  const byCount = (a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0]));
+  const devices = pick('device').sort(byCount);
+  return {
+    total: devices.reduce((a, [, n]) => a + n, 0),
+    devices,
+    accounts: pick('account').sort(byCount),
+    weeks: new Map(pick('week')),
+  };
 }

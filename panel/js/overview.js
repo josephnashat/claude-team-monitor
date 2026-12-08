@@ -77,10 +77,12 @@ function enrich(d) {
   return d.accounts.map((a) => {
     const sess = sessionsBy.get(a.id) || [];
     const st = statusBy.get(a.id) || {};
-    const state = liveState(sess, d.now);
-    const live = sess.filter((s) => liveState([s], d.now) !== 'offline')
-      .sort((p, q) => (p.state === 'working') !== (q.state === 'working')
-        ? (p.state === 'working' ? -1 : 1)
+    const idleHours = d.settings?.idle_alert_hours;
+    const state = liveState(sess, d.now, idleHours);
+    const working = (s) => liveState([s], d.now, idleHours) === 'working';
+    const live = sess.filter((s) => liveState([s], d.now, idleHours) !== 'offline')
+      .sort((p, q) => working(p) !== working(q)
+        ? (working(p) ? -1 : 1)
         : new Date(q.last_seen_at) - new Date(p.last_seen_at));
     const lastSeen = sess.reduce((m, s) => Math.max(m, new Date(s.last_seen_at)), 0)
       || (st.reported_at ? new Date(st.reported_at).getTime() : 0);

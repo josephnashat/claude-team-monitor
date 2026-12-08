@@ -1,6 +1,7 @@
 import { db } from './db.js';
 import { h } from './dom.js';
 import { mountPage, check } from './page.js';
+import { demandView } from './logic.js';
 
 const DAY = 86400000;
 
@@ -26,40 +27,27 @@ function barRows(title, counts) {
       })));
 }
 
-function tally(events, keyOf) {
-  const m = new Map();
-  for (const e of events) m.set(keyOf(e), (m.get(keyOf(e)) || 0) + 1);
-  return [...m];
-}
-
 export function renderDemand(main) {
   let days = 30;
+  // Counts are grouped on the server (demand_summary), so the 1000-row API cap cannot truncate them.
   const load = async () => {
-    const since = new Date(Date.now() - 90 * DAY).toISOString();
-    const [events, accounts, devices] = await Promise.all([
-      db.from('limit_events').select('account_id, device_id, at').gte('at', since),
-      db.from('accounts').select('id, label'),
-      db.from('devices').select('id, name'),
-    ]);
-    check(events, accounts, devices);
-    return { events: events.data, accounts: new Map(accounts.data.map((a) => [a.id, a.label])),
-      devices: new Map(devices.data.map((x) => [x.id, x.name])) };
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    const r = await db.rpc('demand_summary', { p_tz: tz });
+    check(r);
+    return { rows: r.data || [] };
   };
   mountPage(main, load, (d) => {
     const body = h('div');
     const drawBody = () => {
       const now = Date.now();
-      const ev = d.events.filter((e) => now - new Date(e.at) <= days * DAY);
+      const v = demandView(d.rows, days);
       const weeks = new Map();
       for (let t = weekStart(now - days * DAY).getTime(); t <= now; t += 7 * DAY) weeks.set(isoDay(weekStart(t)), 0);
-      for (const e of ev) {
-        const k = isoDay(weekStart(e.at));
-        weeks.set(k, (weeks.get(k) || 0) + 1);
-      }
+      for (const [k, n] of v.weeks) weeks.set(k, (weeks.get(k) || 0) + n);
       body.replaceChildren(
-        h('p', { class: 'muted' }, `${ev.length} limit event${ev.length === 1 ? '' : 's'} in the last ${days} days.`),
-        barRows('Per device', tally(ev, (e) => d.devices.get(e.device_id) || '(unknown device)')),
-        barRows('Per account', tally(ev, (e) => d.accounts.get(e.account_id) || '(unknown account)')),
+        h('p', { class: 'muted' }, `${v.total} limit event${v.total === 1 ? '' : 's'} in the last ${days} days.`),
+        barRows('Per device', v.devices),
+        barRows('Per account', v.accounts),
         h('section', null, h('h2', null, 'Per week'),
           h('table', { class: 'narrow' },
             h('thead', null, h('tr', null, h('th', { scope: 'col' }, 'Week starting (Mon)'), h('th', { scope: 'col' }, 'Limit events'))),

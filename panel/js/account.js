@@ -17,7 +17,7 @@ export function renderAccount(main, routeName) {
 
   const load = async () => {
     const since = new Date(Date.now() - state.days * 86400000).toISOString();
-    const [acct, sessions, history, events, devices] = await Promise.all([
+    const [acct, sessions, history, events, devices, settings] = await Promise.all([
       db.from('accounts').select('*').eq('id', id).maybeSingle(),
       db.from('sessions').select('*').eq('account_id', id).gte('started_at', since)
         .order('started_at', { ascending: false }).limit(SESSION_LIMIT),
@@ -26,9 +26,11 @@ export function renderAccount(main, routeName) {
       db.from('limit_events').select('*').eq('account_id', id).gte('at', since)
         .order('at', { ascending: false }),
       db.from('devices').select('id, name'),
+      db.from('settings').select('idle_alert_hours').eq('id', 1).maybeSingle(),
     ]);
-    check(acct, sessions, history, events, devices);
+    check(acct, sessions, history, events, devices, settings);
     return { now: new Date(), acct: acct.data, sessions: sessions.data, history: history.data,
+      idleHours: settings.data?.idle_alert_hours,
       events: events.data, devices: new Map(devices.data.map((d) => [d.id, d.name])) };
   };
 
@@ -50,7 +52,7 @@ function draw(main, d, state, reload) {
   }));
 
   const a = d.acct;
-  const live = liveState(d.sessions, d.now);
+  const live = liveState(d.sessions, d.now, d.idleHours);
   const header = h('div', null,
     h('p', null, h('a', { href: '#overview' }, '< Overview')),
     h('h1', null, a.label, h('span', { class: `badge ${live}` }, live)),
