@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "test:db": "supabase test db",
-    "test:panel": "node --test panel/tests",
+    "test:panel": "node --test \"panel/tests/*.test.mjs\"",
     "test:reporter": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"Import-Module Pester -MinimumVersion 5.5; Invoke-Pester reporter/tests -CI\""
   },
   "devDependencies": {

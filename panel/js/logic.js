@@ -1,0 +1,101 @@
+// Pure helpers for the admin panel. No DOM, no dependencies.
+const MIN = 60000;
+const HOUR = 3600000;
+const OFFLINE_AFTER_MS = 10 * MIN;
+const FORECAST_WINDOW_MS = 6 * HOUR;
+
+const ms = (d) => (d instanceof Date ? d : new Date(d)).getTime();
+const round1 = (n) => Math.round(n * 10) / 10;
+
+export function liveState(sessions, now) {
+  const states = new Set();
+  for (const s of sessions || []) {
+    if (s.state === 'ended') continue;
+    if (ms(now) - ms(s.last_seen_at) > OFFLINE_AFTER_MS) continue;
+    states.add(s.state);
+  }
+  if (states.has('working')) return 'working';
+  if (states.has('limited')) return 'limited';
+  if (states.has('idle')) return 'idle';
+  return 'offline';
+}
+
+function fmtWhen(ts) {
+  return new Date(ms(ts)).toLocaleString('en-US', {
+    weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false,
+  }).replace(',', '');
+}
+
+export function limitView(pct, resetsAt, reportedAt, now) {
+  if (pct == null || (resetsAt != null && ms(resetsAt) < ms(now))) {
+    return { pct: null, label: 'reset since last report' };
+  }
+  return { pct, label: `${pct}% · resets ${fmtWhen(resetsAt)}` };
+}
+
+export function forecast(samples, field, resetsAt, now) {
+  const unknown = { kind: 'unknown' };
+  const nowMs = ms(now);
+  let pts = (samples || [])
+    .filter((s) => s[field] != null)
+    .map((s) => ({ x: ms(s.at), y: s[field] }))
+    .filter((p) => nowMs - p.x <= FORECAST_WINDOW_MS)
+    .sort((a, b) => a.x - b.x);
+  let start = 0;
+  for (let i = 1; i < pts.length; i++) if (pts[i].y < pts[i - 1].y) start = i;
+  pts = pts.slice(start);
+  if (pts.length < 3) return unknown;
+
+  const n = pts.length;
+  const mx = pts.reduce((a, p) => a + p.x, 0) / n;
+  const my = pts.reduce((a, p) => a + p.y, 0) / n;
+  let sxy = 0, sxx = 0;
+  for (const p of pts) { sxy += (p.x - mx) * (p.y - my); sxx += (p.x - mx) ** 2; }
+  const slope = sxx === 0 ? 0 : sxy / sxx; // pct per ms
+  if (!(slope > 0)) return unknown;
+
+  const etaMs = mx + (100 - my) / slope; // time the fit hits 100
+  if (resetsAt != null && etaMs > ms(resetsAt)) return { kind: 'safe' };
+  return { kind: 'eta', hours: round1(Math.max(0, etaMs - nowMs) / HOUR) };
+}
+
+export function ago(ts, now) {
+  const m = Math.floor((ms(now) - ms(ts)) / MIN);
+  if (m < 1) return 'just now';
+  if (m < 60) return `${m} min ago`;
+  if (m < 1440) return `${Math.floor(m / 60)} h ago`;
+  return `${Math.floor(m / 1440)} d ago`;
+}
+
+export function toCsv(rows, columns) {
+  const cell = (v) => {
+    if (v == null) return '';
+    const s = String(v);
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  return [columns, ...(rows || []).map((r) => columns.map((c) => r[c]))]
+    .map((line) => line.map(cell).join(','))
+    .join('\r\n');
+}
+
+export function groupTotals(sessions, key) {
+  const groups = new Map();
+  for (const s of sessions || []) {
+    const k = s[key];
+    const g = groups.get(k) || { key: k, input: 0, output: 0, cost: 0, hours: 0 };
+    g.input += s.input_tokens || 0;
+    g.output += s.output_tokens || 0;
+    g.cost += Number(s.cost_usd) || 0;
+    g.hours += (ms(s.ended_at ?? s.last_seen_at) - ms(s.started_at)) / HOUR;
+    groups.set(k, g);
+  }
+  return [...groups.values()].map((g) => ({
+    ...g, cost: Math.round(g.cost * 1e6) / 1e6, hours: round1(g.hours),
+  }));
+}
+
+export function esc(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
