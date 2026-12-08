@@ -20,7 +20,7 @@ try {
             [IO.File]::WriteAllText($tmp, [string]$stdinRaw, (New-Object Text.UTF8Encoding $false))
             $psi = New-Object Diagnostics.ProcessStartInfo
             $psi.FileName = 'cmd.exe'
-            $psi.Arguments = '/c ' + $prev + ' < "' + $tmp + '"'
+            $psi.Arguments = '/s /c "' + $prev + ' < "' + $tmp + '""'
             $psi.UseShellExecute = $false
             $psi.CreateNoWindow = $true
             $psi.RedirectStandardOutput = $true

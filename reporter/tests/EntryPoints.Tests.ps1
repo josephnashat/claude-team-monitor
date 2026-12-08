@@ -62,6 +62,17 @@ Describe 'statusline.ps1' {
         $r.Out.Trim() | Should -Be 'OLD'
         @(Get-ChildItem (Join-Path $h 'outbox') -Filter *.json).Count | Should -Be 1
     }
+    It 'runs a previous status line given as a quoted path with spaces and an argument' {
+        $dir = Join-Path $TestDrive 'dir with space'
+        New-Item -ItemType Directory $dir | Out-Null
+        $cmd = Join-Path $dir 'prev.cmd'
+        "@echo off`r`necho PREV-%1" | Set-Content $cmd -Encoding ASCII
+        $h = New-TestHome @{ previous_statusline = ('"' + $cmd + '" ARG') }
+        $r = Invoke-Script 'statusline.ps1' -Stdin $script:fixtureText
+        $r.Code | Should -Be 0
+        $r.Out.Trim() | Should -Be 'PREV-ARG'
+        @(Get-ChildItem (Join-Path $h 'outbox') -Filter *.json).Count | Should -Be 1
+    }
     It 'prints a fallback and exits 0 on garbage input' {
         New-TestHome | Out-Null
         $r = Invoke-Script 'statusline.ps1' -Stdin 'not json'
@@ -85,7 +96,15 @@ Describe 'hook.ps1' {
         $p = Get-Content $f[0].FullName -Raw | ConvertFrom-Json
         $p.event | Should -Be 'prompt'
         $p.PSObject.Properties.Name | Should -Not -Contain 'usage'
+        $p.PSObject.Properties.Name | Should -Not -Contain 'limits'
         $p.session.id | Should -Be 's1'
+    }
+    It 'never puts prompt text or transcript path in the payload' {
+        $h = New-TestHome
+        Invoke-Script 'hook.ps1' -Arguments '-Event','prompt' -Stdin '{"session_id":"s1","prompt":"SECRET-TEXT","transcript_path":"C:\t\TRANSCRIPT-PATH.jsonl"}' | Out-Null
+        $raw = Get-Content (Get-ChildItem (Join-Path $h 'outbox'))[0].FullName -Raw
+        $raw | Should -Not -Match 'SECRET-TEXT'
+        $raw | Should -Not -Match 'TRANSCRIPT-PATH'
     }
     It 'passes the session_end reason' {
         $h = New-TestHome
