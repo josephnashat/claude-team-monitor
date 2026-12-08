@@ -23,6 +23,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
+      # config.local.js is git-ignored (local testing only); an empty one avoids a 404 on Pages.
+      - run: '[ -f panel/js/config.local.js ] || : > panel/js/config.local.js'
       - uses: actions/upload-pages-artifact@v3
         with:
           path: panel

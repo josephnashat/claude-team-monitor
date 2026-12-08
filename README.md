@@ -50,7 +50,7 @@ Get the code first: fork or clone this repository on GitHub, then open a termina
    ```
 
    The token is stored encrypted in Supabase and is never shown on the web page.
-5. Later, in the panel's **Setup** page, enter the chat id and press the test button.
+5. Later, in the panel's **Setup** page, enter the chat id and press **Save** first, then press **Send test**. The test uses the saved chat id, so an unsaved one is not used.
 
 ## 3. Panel on GitHub Pages
 
@@ -58,8 +58,8 @@ Get the code first: fork or clone this repository on GitHub, then open a termina
 2. Edit `panel/js/config.js` and replace the two placeholders with those values.
 
    The anon key is safe to publish. It is meant to be public. It can only reach data through the database's row-level security rules, and those allow only your admin user, and only after the 2FA code. Never put the `service_role` / secret key anywhere in this project.
-3. Commit and push to the `main` branch of your GitHub repository.
-4. On GitHub open **Settings**, **Pages**, and set **Source** to **GitHub Actions**. Then open the **Actions** tab; the "Deploy panel to GitHub Pages" run publishes the page (re-run it with "Run workflow" if needed). Your address is `https://<your-github-name>.github.io/<repository-name>/`.
+3. Commit and push to the `main` branch of your GitHub repository. On a free GitHub plan, Pages only works for a **public** repository (that is fine: the page holds no data and no secrets; everything is behind the login).
+4. On GitHub open **Settings**, **Pages**, and set **Source** to **GitHub Actions**. Then open the **Actions** tab; the "Deploy panel to GitHub Pages" run publishes the page (re-run it with "Run workflow" if needed). On a fresh fork or new repository, Actions can be switched off: if no run appears, open the **Actions** tab, press the button to enable workflows, then use "Run workflow". Your address is `https://<your-github-name>.github.io/<repository-name>/`.
 
 ## 4. First login
 
@@ -86,7 +86,7 @@ Open **Setup** in the panel.
 4. It copies itself to `%LOCALAPPDATA%\ClaudeMonitor`, adds a status line and hooks to Claude Code's `settings.json` (your existing settings are kept), and sends a test call that should print `Test call result: ok`.
 5. Start Claude Code and send a prompt. The account should show as in use in the panel within a few seconds.
 
-**Uninstall:** in PowerShell run `powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\ClaudeMonitor\uninstall.ps1"`. It removes the hooks and restores your previous status line. You can also revoke the device in the panel.
+**Uninstall:** in PowerShell run `powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\ClaudeMonitor\uninstall.ps1"`. It removes the hooks and restores your previous status line. If you installed into several Claude config folders (`-ConfigDir`), run it once per folder with the same `-ConfigDir`; the reporter folder is deleted after the last one. You can also revoke the device in the panel.
 
 ## 7. Troubleshooting
 
