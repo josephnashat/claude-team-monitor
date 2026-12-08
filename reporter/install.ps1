@@ -19,7 +19,13 @@ try {
             @{ n = 'DeviceToken'; label = 'Device token (cam_...)' })) {
         if ([string]::IsNullOrWhiteSpace((Get-Variable $p.n).Value)) {
             if ($Silent) { throw "Missing -$($p.n) (required with -Silent)." }
-            Set-Variable $p.n (Read-Host $p.label)
+            if ($p.n -eq 'DeviceToken') {
+                # Secret: do not echo it.
+                $sec = Read-Host $p.label -AsSecureString
+                Set-Variable $p.n ([Net.NetworkCredential]::new('', $sec).Password)
+            } else {
+                Set-Variable $p.n (Read-Host $p.label)
+            }
             if ([string]::IsNullOrWhiteSpace((Get-Variable $p.n).Value)) { throw "$($p.label) is required." }
         }
     }
@@ -31,11 +37,12 @@ try {
 
     # Validate settings first so an invalid file aborts before anything is touched.
     $settings = Read-Settings $settingsPath
+    $settingsBefore = $settings | ConvertTo-Json -Depth 20 -Compress
 
     # 1. Copy scripts.
     New-Item -ItemType Directory -Path $reporterHome -Force | Out-Null
     if ((Resolve-Path -LiteralPath $PSScriptRoot).Path -ne (Resolve-Path -LiteralPath $reporterHome).Path) {
-        foreach ($f in 'ClaudeMonitor.psm1', 'statusline.ps1', 'hook.ps1', 'send.ps1') {
+        foreach ($f in 'ClaudeMonitor.psm1', 'statusline.ps1', 'hook.ps1', 'send.ps1', 'uninstall.ps1', 'SettingsHelpers.ps1') {
             Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination (Join-Path $reporterHome $f) -Force
         }
     }
@@ -48,8 +55,13 @@ try {
     }
 
     $previous = $null
-    $oldCmd = Get-Prop $settings @('statusLine', 'command')
-    if ($oldCmd -is [string] -and $oldCmd -and -not (Test-OwnedCommand $oldCmd $homeFwd)) { $previous = $oldCmd }
+    $previousObj = $null
+    $oldSl = Get-Prop $settings @('statusLine')
+    $oldCmd = Get-Prop $oldSl @('command')
+    if ($null -ne $oldSl -and -not (Test-OwnedCommand $oldCmd $homeFwd)) {
+        $previousObj = $oldSl   # whole object, restored verbatim on uninstall
+        if ($oldCmd -is [string] -and $oldCmd) { $previous = $oldCmd }
+    }
 
     $statusCmd = 'powershell -NoProfile -ExecutionPolicy Bypass -File "' + $homeFwd + '/statusline.ps1"'
     Set-Member $settings 'statusLine' ([pscustomobject]@{ type = 'command'; command = $statusCmd; refreshInterval = 300 })
@@ -69,8 +81,12 @@ try {
 
     # 3. config.json (keep a previously saved status line on re-install).
     $cfgFile = Join-Path $reporterHome 'config.json'
-    if (-not $previous -and (Test-Path -LiteralPath $cfgFile)) {
-        try { $previous = Get-Prop (Get-Content -LiteralPath $cfgFile -Raw -Encoding UTF8 | ConvertFrom-Json) @('previous_statusline') } catch { }
+    if ($null -eq $previousObj -and (Test-Path -LiteralPath $cfgFile)) {
+        try {
+            $old = Get-Content -LiteralPath $cfgFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            $previous = Get-Prop $old @('previous_statusline')
+            $previousObj = Get-Prop $old @('previous_statusline_object')
+        } catch { }
     }
     $config = [ordered]@{
         supabase_url        = $SupabaseUrl
@@ -78,20 +94,25 @@ try {
         device_token        = $DeviceToken
         config_dir          = $ConfigDir
         previous_statusline = $previous
+        previous_statusline_object = $previousObj
     }
-    [IO.File]::WriteAllText($cfgFile, ($config | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
+    # Restrict the ACL while the file is still empty, so the token is never readable by others.
+    if (-not (Test-Path -LiteralPath $cfgFile)) { [IO.File]::WriteAllBytes($cfgFile, [byte[]]@()) }
     $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
     & icacls.exe $cfgFile /inheritance:r /grant:r "${me}:F" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "icacls failed to restrict $cfgFile" }
+    [IO.File]::WriteAllText($cfgFile, ($config | ConvertTo-Json -Depth 10), (New-Object Text.UTF8Encoding $false))
 
-    Write-Settings $settingsPath $settings
+    if (-not (Test-Path -LiteralPath $settingsPath) -or (($settings | ConvertTo-Json -Depth 20 -Compress) -ne $settingsBefore)) {
+        Write-Settings $settingsPath $settings
+    }
     Write-Host "Installed to $reporterHome; Claude Code settings updated at $settingsPath."
     if ($previous) { Write-Host "Your existing status line is kept and chained: $previous" }
 
     # 4. Test call (synchronous, same payload + send path as the hooks).
     if (-not $SkipTestCall) {
         try {
-            $payload = New-ReportPayload -Event 'session_start' -HookInput ([pscustomobject]@{}) -Account (Get-ClaudeAccount -ConfigDir $ConfigDir) -Device (Get-DeviceContext)
+            $payload = New-ReportPayload -Event 'session_start' -HookInput ([pscustomobject]@{ session_id = ('install-test-' + [guid]::NewGuid().ToString('N')); cwd = $reporterHome }) -Account (Get-ClaudeAccount -ConfigDir $ConfigDir) -Device (Get-DeviceContext)
             $r = Invoke-ReportCall -Config ([pscustomobject]$config) -Payload $payload
             Write-Host "Test call result: $r"
         } catch {

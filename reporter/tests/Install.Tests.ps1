@@ -116,6 +116,49 @@ Describe 'install.ps1' {
         Test-Path (Join-Path $e.Home 'config.json') | Should -BeFalse
         Test-Path ($e.Settings + '.claude-monitor.bak') | Should -BeFalse
     }
+    It 'config.json is never written before its ACL is restricted (restricted on re-install too)' {
+        $e = New-Env
+        Install $e | Out-Null
+        Install $e | Out-Null
+        @((Get-Acl (Join-Path $e.Home 'config.json')).Access).Count | Should -Be 1
+    }
+    It 'does not rewrite settings.json when nothing changes' {
+        $e = New-Env
+        Install $e | Out-Null
+        $f = Get-Item $e.Settings
+        $f.LastWriteTimeUtc = [datetime]'2020-01-01'
+        Install $e | Out-Null
+        (Get-Item $e.Settings).LastWriteTimeUtc | Should -Be ([datetime]'2020-01-01')
+    }
+    It 'completes with a warning when the test call cannot reach the server' {
+        $e = New-Env
+        $r = Invoke-Installer 'install.ps1' $e.Home @('-SupabaseUrl', 'http://127.0.0.1:9', '-AnonKey', 'anon', '-DeviceToken', 'cam_tok', '-ConfigDir', ('"' + $e.Cfg + '"'), '-Silent')
+        $r.Code | Should -Be 0
+        ($r.Out + $r.Err) | Should -Match 'Test call failed'
+        Test-Path (Join-Path $e.Home 'config.json') | Should -BeTrue
+        (Read-Json $e.Settings).statusLine.refreshInterval | Should -Be 300
+    }
+    It 'sends a test call payload that satisfies the contract (session id, event, account)' {
+        $e = New-Env
+        '{"oauthAccount":{"emailAddress":"a@b.c","accountUuid":"u-9"}}' | Set-Content (Join-Path $e.Cfg '.claude.json')
+        $port = Get-Random -Minimum 20000 -Maximum 60000
+        $l = New-Object Net.HttpListener
+        $l.Prefixes.Add("http://127.0.0.1:$port/")
+        $l.Start()
+        $ctx = $l.GetContextAsync()
+        try {
+            $r = Invoke-Installer 'install.ps1' $e.Home @('-SupabaseUrl', "http://127.0.0.1:$port", '-AnonKey', 'anon', '-DeviceToken', 'cam_tok', '-ConfigDir', ('"' + $e.Cfg + '"'), '-Silent')
+            $ctx.Wait(5000) | Should -BeTrue
+            $c = $ctx.Result
+            $body = (New-Object IO.StreamReader($c.Request.InputStream, [Text.Encoding]::UTF8)).ReadToEnd() | ConvertFrom-Json
+            $c.Response.OutputStream.Close()
+        } finally { $l.Stop() }
+        $body.p_token | Should -Be 'cam_tok'
+        $body.p_payload.event | Should -Be 'session_start'
+        $body.p_payload.session.id | Should -Match '^install-test-'
+        $body.p_payload.account.email | Should -Be 'a@b.c'
+        $r.Code | Should -Be 0
+    }
     It 'fails in -Silent mode when a value is missing' {
         $e = New-Env
         $r = Invoke-Installer 'install.ps1' $e.Home @('-SupabaseUrl', 'http://x', '-ConfigDir', ('"' + $e.Cfg + '"'), '-Silent', '-SkipTestCall')
@@ -125,6 +168,49 @@ Describe 'install.ps1' {
 }
 
 Describe 'uninstall.ps1' {
+    It 'works from the copy in the reporter home and deletes that home' {
+        $e = New-Env
+        Install $e | Out-Null
+        foreach ($f in 'uninstall.ps1', 'SettingsHelpers.ps1') { Test-Path (Join-Path $e.Home $f) | Should -BeTrue }
+        $psi = New-Object Diagnostics.ProcessStartInfo
+        $psi.FileName = 'powershell.exe'
+        $psi.Arguments = ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -ConfigDir "{1}"' -f (Join-Path $e.Home 'uninstall.ps1'), $e.Cfg)
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+        $psi.EnvironmentVariables['CLAUDE_MONITOR_HOME'] = $e.Home
+        $p = [Diagnostics.Process]::Start($psi)
+        $p.StandardOutput.ReadToEnd() | Out-Null; $p.StandardError.ReadToEnd() | Out-Null
+        $p.WaitForExit()
+        $p.ExitCode | Should -Be 0
+        Test-Path $e.Home | Should -BeFalse
+        (Read-Json $e.Settings).PSObject.Properties['hooks'] | Should -BeNullOrEmpty
+    }
+    It 'restores the previous status line verbatim, including extra fields' {
+        $e = New-Env
+        '{"statusLine":{"type":"command","command":"my.cmd","padding":2}}' | Set-Content $e.Settings
+        Install $e | Out-Null
+        Uninstall $e | Out-Null
+        $sl = (Read-Json $e.Settings).statusLine
+        $sl.command | Should -Be 'my.cmd'
+        $sl.padding | Should -Be 2
+    }
+    It 'leaves a foreign status line alone and does not reformat an unchanged file' {
+        $e = New-Env
+        Install $e | Out-Null
+        Remove-Item (Join-Path $e.Home 'config.json')
+        $text = '{"statusLine":{"type":"command","command":"theirs.cmd"},   "a":1}'
+        $text | Set-Content $e.Settings
+        (Uninstall $e).Code | Should -Be 0
+        (Get-Content $e.Settings -Raw).Trim() | Should -Be $text
+    }
+    It 'removes our status line with a warning when config.json is missing' {
+        $e = New-Env
+        Install $e | Out-Null
+        Remove-Item (Join-Path $e.Home 'config.json')
+        $r = Uninstall $e
+        $r.Code | Should -Be 0
+        (Read-Json $e.Settings).PSObject.Properties['statusLine'] | Should -BeNullOrEmpty
+    }
     It 'restores the original settings and removes the home' {
         $e = New-Env
         $orig = '{"model":"opus","statusLine":{"type":"command","command":"my.cmd"},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo hi"}]}]}}'

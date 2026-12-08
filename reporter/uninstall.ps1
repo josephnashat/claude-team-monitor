@@ -18,14 +18,19 @@ try {
 
     if (Test-Path -LiteralPath $settingsPath) {
         $settings = Read-Settings $settingsPath
+        $settingsBefore = $settings | ConvertTo-Json -Depth 20 -Compress
 
         $cmd = Get-Prop $settings @('statusLine', 'command')
         if (Test-OwnedCommand $cmd $homeFwd) {
-            $prev = Get-Prop $cfg @('previous_statusline')
-            if ($prev) {
-                Set-Member $settings 'statusLine' ([pscustomobject]@{ type = 'command'; command = $prev })
+            $prevObj = Get-Prop $cfg @('previous_statusline_object')
+            $prevCmd = Get-Prop $cfg @('previous_statusline')
+            if ($null -ne $prevObj) {
+                Set-Member $settings 'statusLine' $prevObj
+            } elseif ($prevCmd) {
+                Set-Member $settings 'statusLine' ([pscustomobject]@{ type = 'command'; command = $prevCmd })
             } else {
                 $settings.PSObject.Properties.Remove('statusLine')
+                if ($null -eq $cfg) { Write-Warning 'config.json was unreadable, so any status line you had before install could not be restored.' }
             }
         }
 
@@ -40,8 +45,10 @@ try {
             }
             if (@($hooks.PSObject.Properties).Count -eq 0) { $settings.PSObject.Properties.Remove('hooks') }
         }
-        Write-Settings $settingsPath $settings
-        Write-Host "Removed reporter entries from $settingsPath."
+        if (($settings | ConvertTo-Json -Depth 20 -Compress) -ne $settingsBefore) {
+            Write-Settings $settingsPath $settings
+            Write-Host "Removed reporter entries from $settingsPath."
+        }
     }
 
     # Only delete a directory that really is a reporter home.
