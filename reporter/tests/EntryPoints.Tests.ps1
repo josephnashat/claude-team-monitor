@@ -101,7 +101,7 @@ Describe 'hook.ps1' {
     }
     It 'never puts prompt text or transcript path in the payload' {
         $h = New-TestHome
-        Invoke-Script 'hook.ps1' -Arguments '-Event','prompt' -Stdin '{"session_id":"s1","prompt":"SECRET-TEXT","transcript_path":"C:\t\TRANSCRIPT-PATH.jsonl"}' | Out-Null
+        Invoke-Script 'hook.ps1' -Arguments '-Event','prompt' -Stdin '{"session_id":"s1","prompt":"SECRET-TEXT","transcript_path":"C:\\t\\TRANSCRIPT-PATH.jsonl"}' | Out-Null
         $f = @(Get-ChildItem (Join-Path $h 'outbox') -Filter *.json)
         $f.Count | Should -Be 1
         $raw = Get-Content $f[0].FullName -Raw
