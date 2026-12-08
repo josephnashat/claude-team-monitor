@@ -164,7 +164,7 @@ Describe 'New-ReportPayload' {
         $p.usage.output_tokens | Should -Be 547
     }
     It 'gives a null project for root cwd values' {
-        foreach ($c in '', '/', 'D:') {
+        foreach ($c in '\', '/', 'D:\') {
             $o = [pscustomobject]@{ session_id = 's1'; cwd = $c }
             $p = New-ReportPayload -Event 'prompt' -HookInput $o -Account $null -Device $script:dev
             $p.session.project | Should -BeNullOrEmpty
