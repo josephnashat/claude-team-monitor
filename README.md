@@ -1,13 +1,107 @@
 # Claude Agent Monitor
 
-## Overview
+## What it is
 
-## Setup
+A small private dashboard for a Claude Team plan with many accounts. It shows which account is in use, on which computer and project, how much of each limit is used, and which backup account to use next.
+A tiny reporter script on each Windows computer sends this information to your own free Supabase database. A web page on GitHub Pages shows it, protected by a password and a 2FA code.
 
-## Database
+## What you need
 
-## Reporter
+- A free Supabase account (https://supabase.com)
+- A GitHub account (https://github.com)
+- Telegram, to get alerts (optional but recommended)
+- On your computer: Node.js (https://nodejs.org, the LTS version) and Git
 
-## Panel
+Get the code first: fork or clone this repository on GitHub, then open a terminal in the project folder.
 
-## Testing
+## 1. Supabase setup
+
+1. In the Supabase dashboard click **New project**. Pick a name, a strong database password (save it) and a region. Wait until it is ready.
+2. In a terminal in the project folder run these commands. `<project-ref>` is the code in your project's URL (`https://<project-ref>.supabase.co`) and is also under Project Settings, General.
+
+   ```
+   npx supabase login
+   npx supabase link --project-ref <project-ref>
+   npx supabase db push
+   ```
+
+   Type the database password when asked. `db push` creates all the tables.
+3. Open **Authentication**, then **Sign In / Providers** (or **Settings**):
+   - Turn **off** "Allow new users to sign up". Nobody else can create an account.
+   - Under **Multi-Factor**, turn **on** TOTP (authenticator app).
+4. Open **Authentication**, **Users**, **Add user**, **Create new user**. Enter `you@example.com` (your real email) and a password. Tick "Auto Confirm User".
+5. Open the **SQL Editor** and run this, using the same email:
+
+   ```sql
+   insert into admins (user_id) select id from auth.users where email = 'you@example.com';
+   ```
+
+   It should say "Success. 1 row affected". If it says 0 rows, the email does not match the user.
+
+## 2. Telegram alerts
+
+1. In Telegram, open a chat with **@BotFather**, send `/newbot`, and follow the questions. It gives you a token that looks like `123456:ABC-DEF...`. Keep it secret.
+2. Open your new bot in Telegram and press **Start**, then send it any message. (For a group, add the bot to the group and send a message there.)
+3. In your browser open `https://api.telegram.org/bot<token>/getUpdates` (put your token in place of `<token>`). Find `"chat":{"id":` followed by a number. That number is your chat id (group ids start with `-`).
+4. In the Supabase **SQL Editor** run (with your real token):
+
+   ```sql
+   select vault.create_secret('<token>', 'telegram_bot_token');
+   ```
+
+   The token is stored encrypted in Supabase and is never shown on the web page.
+5. Later, in the panel's **Setup** page, enter the chat id and press the test button.
+
+## 3. Panel on GitHub Pages
+
+1. In Supabase open **Project Settings**, **API**. Copy the **Project URL** and the **anon / publishable key**.
+2. Edit `panel/js/config.js` and replace the two placeholders with those values.
+
+   The anon key is safe to publish. It is meant to be public. It can only reach data through the database's row-level security rules, and those allow only your admin user, and only after the 2FA code. Never put the `service_role` / secret key anywhere in this project.
+3. Commit and push to the `main` branch of your GitHub repository.
+4. On GitHub open **Settings**, **Pages**, and set **Source** to **GitHub Actions**. Then open the **Actions** tab; the "Deploy panel to GitHub Pages" run publishes the page (re-run it with "Run workflow" if needed). Your address is `https://<your-github-name>.github.io/<repository-name>/`.
+
+## 4. First login
+
+1. Open the panel address and sign in with the email and password from step 1.
+2. The first time it shows a QR code. Scan it with an authenticator app (Microsoft Authenticator, Google Authenticator, Authy), then type the 6-digit code.
+3. Next time you sign in, type the password and then the current 6-digit code.
+
+## 5. Enter accounts and set the time zone
+
+Open **Setup** in the panel.
+1. Add each Claude account: its email, a short name, and whether it is a **main** or **backup** account. Emails must match the ones used to log in to Claude Code.
+2. Set your **time zone** and the Telegram chat id, then save.
+
+## 6. Add a computer
+
+1. In the panel, **Setup**, create a device (for example "Office PC"). The page shows an install command **once**. Copy it.
+2. On that Windows computer, download the `reporter` folder from your repository (GitHub: **Code**, **Download ZIP**, then unzip and open the `reporter` folder).
+3. Open PowerShell in that `reporter` folder (in Explorer: click the address bar, type `powershell`, press Enter). Paste the command and press Enter. It looks like this:
+
+   ```
+   powershell -ExecutionPolicy Bypass -File install.ps1 -SupabaseUrl https://<project-ref>.supabase.co -AnonKey <anon-key> -DeviceToken cam_<token>
+   ```
+
+4. It copies itself to `%LOCALAPPDATA%\ClaudeMonitor`, adds a status line and hooks to Claude Code's `settings.json` (your existing settings are kept), and sends a test call that should print `Test call result: ok`.
+5. Start Claude Code and send a prompt. The account should show as in use in the panel within a few seconds.
+
+**Uninstall:** in PowerShell run `powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\ClaudeMonitor\uninstall.ps1"`. It removes the hooks and restores your previous status line. You can also revoke the device in the panel.
+
+## 7. Troubleshooting
+
+- **The panel does not load or says it cannot reach the database:** free Supabase projects pause after a week without use. Open the Supabase dashboard and press **Restore project**, wait a few minutes, and reload.
+- **"Unidentified account" or a device shows no account:** the Claude account email is not in the list in Setup (or has a typo). Add it, or fix it. Make sure the user is logged in to Claude Code with that account.
+- **Nothing appears for a computer:** read the reporter log at `%LOCALAPPDATA%\ClaudeMonitor\reporter.log`. Errors such as "send failed" usually mean a wrong URL or key, no internet, or a revoked device. Create a new device and re-run the install command.
+- **Login code rejected:** check that your computer clock is correct.
+
+## 8. For developers
+
+- Install: `npm install`
+- Local database (needs Docker): `npx supabase start`, then `npx supabase db reset` (applies migrations and `supabase/seed.sql`, which holds fake `example.com` data only).
+- Tests (run `db reset` first for the database tests):
+  - `npm run test:db` (SQL tests)
+  - `npm run test:panel` (panel logic tests)
+  - `npm run test:reporter` (PowerShell Pester tests, needs Pester 5.5+)
+- To view the panel against the local stack create the git-ignored `panel/js/config.local.js` containing `window.__MONITOR_CONFIG__ = { SUPABASE_URL: 'http://127.0.0.1:54321', SUPABASE_ANON_KEY: '<local anon key>' };` and serve the `panel` folder (for example `npx serve panel`).
+- Never commit real emails, tokens, `.env` files or `supabase/.temp`.
