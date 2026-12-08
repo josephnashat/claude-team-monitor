@@ -15,6 +15,9 @@ try {
         if ([string]::IsNullOrWhiteSpace($ConfigDir)) { $ConfigDir = Join-Path $env:USERPROFILE '.claude' }
     }
     $settingsPath = Join-Path $ConfigDir 'settings.json'
+    $dirs = Get-ConfigDirEntries $cfg
+    $key = Get-ConfigDirKey $ConfigDir
+    $entry = if ($dirs.Contains($key)) { $dirs[$key] } else { $null }
 
     if (Test-Path -LiteralPath $settingsPath) {
         $settings = Read-Settings $settingsPath
@@ -22,8 +25,8 @@ try {
 
         $cmd = Get-Prop $settings @('statusLine', 'command')
         if (Test-OwnedCommand $cmd $homeFwd) {
-            $prevObj = Get-Prop $cfg @('previous_statusline_object')
-            $prevCmd = Get-Prop $cfg @('previous_statusline')
+            $prevObj = Get-Prop $entry @('previous_statusline_object')
+            $prevCmd = Get-Prop $entry @('previous_statusline')
             if ($null -ne $prevObj) {
                 Set-Member $settings 'statusLine' $prevObj
             } elseif ($prevCmd) {
@@ -49,6 +52,23 @@ try {
             Write-Settings $settingsPath $settings
             Write-Host "Removed reporter entries from $settingsPath."
         }
+    }
+
+    # Still installed into another config folder: keep the home, forget only this folder.
+    if ($null -ne $cfg -and $dirs.Contains($key)) { $dirs.Remove($key) }
+    if ($null -ne $cfg -and $dirs.Count -gt 0) {
+        $remaining = @($dirs.Values)
+        $config = [ordered]@{
+            supabase_url = Get-Prop $cfg @('supabase_url')
+            anon_key     = Get-Prop $cfg @('anon_key')
+            device_token = Get-Prop $cfg @('device_token')
+            config_dir   = $remaining[$remaining.Count - 1].config_dir
+            config_dirs  = $dirs
+        }
+        # The file keeps its restricted ACL; only the content is replaced.
+        [IO.File]::WriteAllText($cfgFile, ($config | ConvertTo-Json -Depth 10), (New-Object Text.UTF8Encoding $false))
+        Write-Host "Reporter is still installed for $(@($remaining | ForEach-Object { $_.config_dir }) -join ', '); kept $reporterHome."
+        exit 0
     }
 
     # Only delete a directory that really is a reporter home.

@@ -9,11 +9,11 @@ try {
     $in = try { $stdinRaw | ConvertFrom-Json } catch { $null }
     if ($null -eq $in) { $in = [pscustomobject]@{} }
     $cfg = Read-ReporterConfig
-    $cfgDir = if ($cfg) { $cfg.config_dir } else { $null }
+    $cfgDir = Resolve-ClaudeConfigDir $cfg
     $acct = Get-ClaudeAccount -ConfigDir $cfgDir
     $payload = New-ReportPayload -Event 'status' -HookInput $in -Account $acct -Device (Get-DeviceContext)
 
-    $prev = if ($cfg -and $cfg.PSObject.Properties['previous_statusline']) { $cfg.previous_statusline } else { $null }
+    $prev = Get-PreviousStatusline $cfg $cfgDir
     if ($prev) {
         $tmp = Join-Path ([IO.Path]::GetTempPath()) ('cm-' + [guid]::NewGuid().ToString('N') + '.json')
         try {

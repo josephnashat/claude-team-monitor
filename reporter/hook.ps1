@@ -20,7 +20,15 @@ try {
             }
             if ($v) { $reason = [string]$v; break }
         }
-        $acct = Get-ClaudeAccount -ConfigDir $cfg.config_dir
+        $acct = Get-ClaudeAccount -ConfigDir (Resolve-ClaudeConfigDir $cfg)
+        $sid = [string](Get-Prop $in @('session_id'))
+        if ($sid) {
+            if ($acct -and $acct.email) { Save-SessionAccount -SessionId $sid -Account $acct }
+            elseif ($Event -eq 'session_end') {
+                # /logout clears oauthAccount before SessionEnd fires: use the session's last account.
+                $acct = Get-SessionAccount -SessionId $sid
+            }
+        }
         $payload = New-ReportPayload -Event $Event -HookInput $in -Account $acct -Device (Get-DeviceContext) -Reason $reason
         Add-ReportToOutbox -Payload $payload
     }

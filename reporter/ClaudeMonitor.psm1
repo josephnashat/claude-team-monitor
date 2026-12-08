@@ -170,9 +170,15 @@ function New-ReportPayload {
         $Device,
         [string]$Reason
     )
-    $cwd = Get-Prop $HookInput @('workspace', 'project_dir')
-    if (-not $cwd) { $cwd = Get-Prop $HookInput @('cwd') }
-    $project = Get-Leaf $cwd
+    # cwd is where Claude Code runs; the project is the project root (workspace.project_dir in the
+    # status line, CLAUDE_PROJECT_DIR for hooks), so a cd into a subfolder does not change it.
+    $cwd = Get-Prop $HookInput @('cwd')
+    if (-not $cwd) { $cwd = Get-Prop $HookInput @('workspace', 'current_dir') }
+    $projectDir = Get-Prop $HookInput @('workspace', 'project_dir')
+    if (-not $projectDir) { $projectDir = $env:CLAUDE_PROJECT_DIR }
+    if (-not $projectDir) { $projectDir = $cwd }
+    if (-not $cwd) { $cwd = $projectDir }
+    $project = Get-Leaf $projectDir
 
     $payload = @{ v = $script:ReporterVersion; event = $Event }
     if ($Reason) { $payload.reason = (ConvertTo-Str $Reason) }
@@ -222,14 +228,120 @@ function New-ReportPayload {
     return $payload
 }
 
+function Get-SessionStateFile {
+    param([Parameter(Mandatory)][string]$SessionId)
+    $safe = ($SessionId -replace '[^A-Za-z0-9._-]', '_')
+    return (Join-Path (Get-StateDir) ($safe + '.json'))
+}
+
+function Read-SessionState {
+    # The state\<sid>.json content as a hashtable (empty when missing or unreadable).
+    param([Parameter(Mandatory)][string]$File)
+    $h = @{}
+    try {
+        if (Test-Path -LiteralPath $File) {
+            $j = Get-Content -LiteralPath $File -Raw | ConvertFrom-Json
+            if ($j) { foreach ($p in $j.PSObject.Properties) { $h[$p.Name] = $p.Value } }
+        }
+    } catch { }
+    return $h
+}
+
+function Save-SessionAccount {
+    # Remembers the last account seen in a session (state\<sid>.json), so session_end can still
+    # name it after /logout has cleared oauthAccount.
+    param([Parameter(Mandatory)][string]$SessionId, [Parameter(Mandatory)]$Account)
+    $email = ConvertTo-Str (Get-Prop $Account @('email'))
+    if (-not $email) { return }
+    $uuid = ConvertTo-Str (Get-Prop $Account @('uuid'))
+    $file = Get-SessionStateFile $SessionId
+    $st = Read-SessionState $file
+    if ([string]$st['account_email'] -eq $email -and [string]$st['account_uuid'] -eq [string]$uuid) { return }
+    $st['account_email'] = $email
+    $st['account_uuid'] = $uuid
+    try { $st | ConvertTo-Json -Compress | Set-Content -LiteralPath $file -Encoding UTF8 } catch { }
+}
+
+function Get-SessionAccount {
+    param([Parameter(Mandatory)][string]$SessionId)
+    $st = Read-SessionState (Get-SessionStateFile $SessionId)
+    if (-not $st['account_email']) { return $null }
+    return @{ email = [string]$st['account_email']; uuid = $(if ($st['account_uuid']) { [string]$st['account_uuid'] } else { $null }) }
+}
+
+function Get-ConfigDirKey {
+    # Normalized key for a Claude config folder (full path, no trailing slash, lower case).
+    param([string]$Dir)
+    if ([string]::IsNullOrWhiteSpace($Dir)) { return $null }
+    $d = $Dir
+    try { $d = [IO.Path]::GetFullPath($Dir) } catch { }
+    return $d.TrimEnd([char]92, '/').ToLowerInvariant()
+}
+
+function Get-ConfigDirEntries {
+    # config.json folder entries as an ordered hashtable key -> pscustomobject
+    # (config_dir, previous_statusline, previous_statusline_object). A legacy single-folder
+    # config.json yields one entry for its config_dir.
+    param($Config)
+    $map = [ordered]@{}
+    if ($null -eq $Config) { return $map }
+    $dirs = Get-Prop $Config @('config_dirs')
+    if ($null -ne $dirs) {
+        $props = if ($dirs -is [System.Collections.IDictionary]) { $dirs.GetEnumerator() | ForEach-Object { [pscustomobject]@{ Name = $_.Key; Value = $_.Value } } } else { $dirs.PSObject.Properties }
+        foreach ($p in $props) {
+            $v = $p.Value
+            $map[[string]$p.Name] = [pscustomobject]@{
+                config_dir = (Get-Prop $v @('config_dir'))
+                previous_statusline = (Get-Prop $v @('previous_statusline'))
+                previous_statusline_object = (Get-Prop $v @('previous_statusline_object'))
+            }
+        }
+        return $map
+    }
+    $dir = Get-Prop $Config @('config_dir')
+    $key = Get-ConfigDirKey $dir
+    if ($key) {
+        $map[$key] = [pscustomobject]@{
+            config_dir = $dir
+            previous_statusline = (Get-Prop $Config @('previous_statusline'))
+            previous_statusline_object = (Get-Prop $Config @('previous_statusline_object'))
+        }
+    }
+    return $map
+}
+
+function Resolve-ClaudeConfigDir {
+    # The Claude config folder this run belongs to: CLAUDE_CONFIG_DIR (Claude Code passes it to
+    # hooks and the status line), else config.json config_dir, else the default. With several
+    # folders installed and no env var, Claude Code is using the default folder.
+    param($Config)
+    if ($env:CLAUDE_CONFIG_DIR) { return $env:CLAUDE_CONFIG_DIR }
+    $default = Join-Path $env:USERPROFILE '.claude'
+    if ((Get-ConfigDirEntries $Config).Count -gt 1) { return $default }
+    $dir = Get-Prop $Config @('config_dir')
+    if ($dir) { return [string]$dir }
+    return $default
+}
+
+function Get-PreviousStatusline {
+    # The status line command that was in place before install, for the given config folder.
+    param($Config, [string]$ConfigDir)
+    $key = Get-ConfigDirKey $ConfigDir
+    if (-not $key) { return $null }
+    $map = Get-ConfigDirEntries $Config
+    if (-not $map.Contains($key)) { return $null }
+    $cmd = $map[$key].previous_statusline
+    if ($cmd -is [string] -and $cmd) { return $cmd }
+    return $null
+}
+
 function Test-ShouldSend {
     param(
         [Parameter(Mandatory)][string]$SessionId,
         [Parameter(Mandatory)][hashtable]$Payload,
         [datetime]$Now = (Get-Date)
     )
-    $safe = ($SessionId -replace '[^A-Za-z0-9._-]', '_')
-    $file = Join-Path (Get-StateDir) ($safe + '.json')
+    $file = Get-SessionStateFile $SessionId
 
     $fh = Get-Prop $Payload @('limits', 'five_hour', 'pct')
     $sd = Get-Prop $Payload @('limits', 'seven_day', 'pct')
@@ -247,6 +359,8 @@ function Test-ShouldSend {
     if (Test-Path -LiteralPath $file) {
         try {
             $prev = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+            # Keep the remembered session account (see Save-SessionAccount).
+            foreach ($k in 'account_email', 'account_uuid') { $v = Get-Prop $prev @($k); if ($v) { $cur[$k] = $v } }
             $last = [datetime]::Parse((Get-Prop $prev @('sent')), $null, [Globalization.DateTimeStyles]::RoundtripKind)
             $send = (($Now - $last).TotalSeconds -ge 300)
             if (-not $send) {
@@ -316,10 +430,12 @@ function Invoke-ReportCall {
     # Synchronous POST of one payload to the report() RPC; returns the server's result.
     param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)]$Payload)
     $body = @{ p_token = $Config.device_token; p_payload = $Payload } | ConvertTo-Json -Depth 8 -Compress
+    # Windows PowerShell 5.1 may default to TLS 1.0/1.1, which Supabase refuses.
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     $headers = @{ apikey = $Config.anon_key; Authorization = 'Bearer ' + $Config.anon_key }
     $uri = ([string]$Config.supabase_url).TrimEnd('/') + '/rest/v1/rpc/report'
     return (Invoke-RestMethod -Uri $uri -Method Post -Headers $headers -TimeoutSec 5 `
         -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)))
 }
 
-Export-ModuleMember -Function Get-Prop, Invoke-ReportCall, Get-ClaudeAccount, Get-GitBranch, Get-DeviceContext, New-ReportPayload, Test-ShouldSend, Write-ReporterLog, Get-ReporterHome, Read-ReporterConfig, Read-StdinJson, Add-ReportToOutbox
+Export-ModuleMember -Function Save-SessionAccount, Get-SessionAccount, Get-ConfigDirKey, Get-ConfigDirEntries, Resolve-ClaudeConfigDir, Get-PreviousStatusline, Get-Prop, Invoke-ReportCall, Get-ClaudeAccount, Get-GitBranch, Get-DeviceContext, New-ReportPayload, Test-ShouldSend, Write-ReporterLog, Get-ReporterHome, Read-ReporterConfig, Read-StdinJson, Add-ReportToOutbox

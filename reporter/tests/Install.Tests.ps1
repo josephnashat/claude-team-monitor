@@ -92,7 +92,7 @@ Describe 'install.ps1' {
         $e = New-Env
         '{"statusLine":{"type":"command","command":"my.cmd"}}' | Set-Content $e.Settings
         Install $e | Out-Null
-        (Read-Json (Join-Path $e.Home 'config.json')).previous_statusline | Should -Be 'my.cmd'
+        @((Read-Json (Join-Path $e.Home 'config.json')).config_dirs.PSObject.Properties)[0].Value.previous_statusline | Should -Be 'my.cmd'
         (Read-Json $e.Settings).statusLine.command | Should -Match 'statusline\.ps1'
     }
     It 're-install does not duplicate groups or overwrite previous_statusline' {
@@ -103,7 +103,7 @@ Describe 'install.ps1' {
         $s = Read-Json $e.Settings
         @($s.hooks.Stop).Count | Should -Be 2
         foreach ($k in 'SessionStart', 'UserPromptSubmit', 'StopFailure', 'SessionEnd') { @($s.hooks.$k).Count | Should -Be 1 }
-        (Read-Json (Join-Path $e.Home 'config.json')).previous_statusline | Should -Be 'my.cmd'
+        @((Read-Json (Join-Path $e.Home 'config.json')).config_dirs.PSObject.Properties)[0].Value.previous_statusline | Should -Be 'my.cmd'
     }
     It 'aborts and changes nothing when settings.json is not valid JSON' {
         $e = New-Env
@@ -158,6 +158,37 @@ Describe 'install.ps1' {
         $body.p_payload.session.id | Should -Match '^install-test-'
         $body.p_payload.account.email | Should -Be 'a@b.c'
         $r.Code | Should -Be 0
+    }
+    It 'keeps the previous status line of each config folder' {
+        $a = New-Env
+        $b = [pscustomobject]@{ Home = $a.Home; Cfg = (Join-Path (Split-Path $a.Cfg) 'claude-b'); Settings = $null }
+        New-Item -ItemType Directory $b.Cfg | Out-Null
+        $b.Settings = Join-Path $b.Cfg 'settings.json'
+        '{"statusLine":{"type":"command","command":"a.cmd"}}' | Set-Content $a.Settings
+        '{"statusLine":{"type":"command","command":"b.cmd"}}' | Set-Content $b.Settings
+        (Install $a).Code | Should -Be 0
+        (Install $b).Code | Should -Be 0
+        $c = Read-Json (Join-Path $a.Home 'config.json')
+        @($c.config_dirs.PSObject.Properties).Count | Should -Be 2
+        @($c.config_dirs.PSObject.Properties | ForEach-Object { $_.Value.previous_statusline }) | Should -Be @('a.cmd', 'b.cmd')
+        (Uninstall $a).Code | Should -Be 0
+        (Read-Json $a.Settings).statusLine.command | Should -Be 'a.cmd'
+        Test-Path (Join-Path $a.Home 'statusline.ps1') | Should -BeTrue
+        (Read-Json $b.Settings).statusLine.command | Should -Match 'statusline\.ps1'
+        (Uninstall $b).Code | Should -Be 0
+        (Read-Json $b.Settings).statusLine.command | Should -Be 'b.cmd'
+        Test-Path $a.Home | Should -BeFalse
+    }
+    It 'migrates a legacy single-folder config.json on re-install' {
+        $e = New-Env
+        '{"statusLine":{"type":"command","command":"my.cmd"}}' | Set-Content $e.Settings
+        (Install $e).Code | Should -Be 0
+        $legacy = [ordered]@{ supabase_url = 'http://127.0.0.1:9'; anon_key = 'anon'; device_token = 'cam_tok'; config_dir = $e.Cfg
+            previous_statusline = 'my.cmd'; previous_statusline_object = [pscustomobject]@{ type = 'command'; command = 'my.cmd' } }
+        [IO.File]::WriteAllText((Join-Path $e.Home 'config.json'), ($legacy | ConvertTo-Json -Depth 5))
+        (Install $e).Code | Should -Be 0
+        (Uninstall $e).Code | Should -Be 0
+        (Read-Json $e.Settings).statusLine.command | Should -Be 'my.cmd'
     }
     It 'fails in -Silent mode when a value is missing' {
         $e = New-Env

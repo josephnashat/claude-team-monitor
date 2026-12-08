@@ -6,7 +6,7 @@ BeforeAll {
     # CLAUDE_MONITOR_NO_SPAWN stands in for mocking Start-Process: the payload is queued but
     # the detached sender is not launched.
     function script:Invoke-Script {
-        param([string]$Script, [string[]]$Arguments = @(), [string]$Stdin = '')
+        param([string]$Script, [string[]]$Arguments = @(), [string]$Stdin = '', [hashtable]$Env = @{})
         $psi = New-Object Diagnostics.ProcessStartInfo
         $psi.FileName = 'powershell.exe'
         $psi.Arguments = ('-NoProfile -ExecutionPolicy Bypass -File "{0}" {1}' -f (Join-Path $script:reporter $Script), ($Arguments -join ' '))
@@ -16,6 +16,9 @@ BeforeAll {
         $psi.RedirectStandardError = $true
         $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
         $psi.EnvironmentVariables['CLAUDE_MONITOR_NO_SPAWN'] = '1'
+        # Claude Code sets these for its children; start from a clean slate, then apply -Env.
+        foreach ($k in 'CLAUDE_CONFIG_DIR', 'CLAUDE_PROJECT_DIR') { $psi.EnvironmentVariables.Remove($k) }
+        foreach ($k in $Env.Keys) { $psi.EnvironmentVariables[$k] = $Env[$k] }
         $sw = [Diagnostics.Stopwatch]::StartNew()
         $p = [Diagnostics.Process]::Start($psi)
         $bytes = [Text.Encoding]::UTF8.GetBytes($Stdin)
@@ -73,6 +76,22 @@ Describe 'statusline.ps1' {
         $r.Out.Trim() | Should -Be 'PREV-ARG'
         @(Get-ChildItem (Join-Path $h 'outbox') -Filter *.json).Count | Should -Be 1
     }
+    It 'uses the account and previous status line of CLAUDE_CONFIG_DIR' {
+        $h = New-TestHome
+        $other = Join-Path $h 'second cfg'
+        New-Item -ItemType Directory $other | Out-Null
+        '{"oauthAccount":{"emailAddress":"bob@example.com","accountUuid":"u-2"}}' | Set-Content (Join-Path $other '.claude.json')
+        $cfg = Get-Content (Join-Path $h 'config.json') -Raw | ConvertFrom-Json
+        $map = [ordered]@{}
+        $map[$cfg.config_dir.TrimEnd('\').ToLowerInvariant()] = @{ config_dir = $cfg.config_dir; previous_statusline = 'cmd /c echo FIRST' }
+        $map[$other.ToLowerInvariant()] = @{ config_dir = $other; previous_statusline = 'cmd /c echo SECOND' }
+        $cfg | Add-Member -NotePropertyName config_dirs -NotePropertyValue $map
+        $cfg | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $h 'config.json') -Encoding UTF8
+        $r = Invoke-Script 'statusline.ps1' -Stdin $script:fixtureText -Env @{ CLAUDE_CONFIG_DIR = $other }
+        $r.Out.Trim() | Should -Be 'SECOND'
+        $p = Get-Content (Get-ChildItem (Join-Path $h 'outbox') -Filter *.json)[0].FullName -Raw | ConvertFrom-Json
+        $p.account.email | Should -Be 'bob@example.com'
+    }
     It 'prints a fallback and exits 0 on garbage input' {
         New-TestHome | Out-Null
         $r = Invoke-Script 'statusline.ps1' -Stdin 'not json'
@@ -121,6 +140,33 @@ Describe 'hook.ps1' {
             (Get-Content (Get-ChildItem (Join-Path $h 'outbox'))[0].FullName -Raw | ConvertFrom-Json).reason | Should -Be 'rate_limit'
         }
     }
+    It 'sends the remembered account on session_end after /logout cleared it' {
+        $h = New-TestHome
+        Invoke-Script 'hook.ps1' -Arguments '-Event','prompt' -Stdin '{"session_id":"s-lo"}' | Out-Null
+        Remove-Item (Join-Path $h 'outbox') -Recurse
+        $cfgDir = (Get-Content (Join-Path $h 'config.json') -Raw | ConvertFrom-Json).config_dir
+        '{"numStartups":3}' | Set-Content (Join-Path $cfgDir '.claude.json')
+        Invoke-Script 'hook.ps1' -Arguments '-Event','session_end' -Stdin '{"session_id":"s-lo","reason":"logout"}' | Out-Null
+        $p = Get-Content (Get-ChildItem (Join-Path $h 'outbox'))[0].FullName -Raw | ConvertFrom-Json
+        $p.event | Should -Be 'session_end'
+        $p.account.email | Should -Be 'alice@example.com'
+        $p.account.uuid | Should -Be 'u-1'
+    }
+    It 'reads the account from CLAUDE_CONFIG_DIR before config.json config_dir' {
+        $h = New-TestHome
+        $other = Join-Path $h 'other'
+        New-Item -ItemType Directory $other | Out-Null
+        '{"oauthAccount":{"emailAddress":"bob@example.com","accountUuid":"u-2"}}' | Set-Content (Join-Path $other '.claude.json')
+        Invoke-Script 'hook.ps1' -Arguments '-Event','prompt' -Stdin '{"session_id":"s1"}' -Env @{ CLAUDE_CONFIG_DIR = $other } | Out-Null
+        (Get-Content (Get-ChildItem (Join-Path $h 'outbox'))[0].FullName -Raw | ConvertFrom-Json).account.email | Should -Be 'bob@example.com'
+    }
+    It 'takes the project from CLAUDE_PROJECT_DIR, not a subfolder cwd' {
+        $h = New-TestHome
+        Invoke-Script 'hook.ps1' -Arguments '-Event','prompt' -Stdin '{"session_id":"s1","cwd":"D:\\x\\proj\\sub"}' -Env @{ CLAUDE_PROJECT_DIR = 'D:\x\proj' } | Out-Null
+        $p = Get-Content (Get-ChildItem (Join-Path $h 'outbox'))[0].FullName -Raw | ConvertFrom-Json
+        $p.session.project | Should -Be 'proj'
+        $p.session.cwd | Should -Be 'D:\x\proj\sub'
+    }
     It 'exits 0 silently on garbage input' {
         New-TestHome | Out-Null
         $r = Invoke-Script 'hook.ps1' -Arguments '-Event','stop' -Stdin 'garbage'
@@ -152,5 +198,21 @@ Describe 'send.ps1' {
         Test-Path $old | Should -BeFalse
         Test-Path $keep | Should -BeTrue
         (Get-Content (Join-Path $h 'reporter.log') -Raw) | Should -Match 'send'
+    }
+    It 'prunes session state files older than 7 days' {
+        $h = New-TestHome
+        $ob = Join-Path $h 'outbox'
+        New-Item -ItemType Directory $ob | Out-Null
+        $f = Join-Path $ob 'a.json'
+        '{"v":"1.0.0","event":"prompt"}' | Set-Content $f
+        $st = Join-Path $h 'state'
+        New-Item -ItemType Directory $st | Out-Null
+        $old = Join-Path $st 'old-session.json'; '{}' | Set-Content $old
+        (Get-Item $old).LastWriteTime = (Get-Date).AddDays(-8)
+        $recent = Join-Path $st 'recent-session.json'; '{}' | Set-Content $recent
+        (Get-Item $recent).LastWriteTime = (Get-Date).AddDays(-6)
+        (Invoke-Script 'send.ps1' -Arguments ('"' + $f + '"')).Code | Should -Be 0
+        Test-Path $old | Should -BeFalse
+        Test-Path $recent | Should -BeTrue
     }
 }

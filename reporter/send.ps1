@@ -15,6 +15,10 @@ try {
         Get-ChildItem -LiteralPath (Split-Path -Parent $File) -Filter *.json -ErrorAction SilentlyContinue |
             Where-Object { $_.LastWriteTime -lt (Get-Date).AddHours(-1) } |
             Remove-Item -Force -ErrorAction SilentlyContinue
+        # Session state (throttle + remembered account) of sessions quiet for a week.
+        Get-ChildItem -LiteralPath (Join-Path (Get-ReporterHome) 'state') -Filter *.json -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-7) } |
+            Remove-Item -Force -ErrorAction SilentlyContinue
     }
 } catch { }
 exit 0

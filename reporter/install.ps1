@@ -79,22 +79,25 @@ try {
         Set-Member $settings.hooks $name ([object[]]($keep + $group))
     }
 
-    # 3. config.json (keep a previously saved status line on re-install).
+    # 3. config.json. Each Claude config folder keeps its own previous status line, so installing
+    # into a second folder does not clobber the first; re-install keeps the saved one.
     $cfgFile = Join-Path $reporterHome 'config.json'
-    if ($null -eq $previousObj -and (Test-Path -LiteralPath $cfgFile)) {
-        try {
-            $old = Get-Content -LiteralPath $cfgFile -Raw -Encoding UTF8 | ConvertFrom-Json
-            $previous = Get-Prop $old @('previous_statusline')
-            $previousObj = Get-Prop $old @('previous_statusline_object')
-        } catch { }
+    $dirs = [ordered]@{}
+    if (Test-Path -LiteralPath $cfgFile) {
+        try { $dirs = Get-ConfigDirEntries (Get-Content -LiteralPath $cfgFile -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { }
     }
+    $key = Get-ConfigDirKey $ConfigDir
+    if ($null -eq $previousObj -and $dirs.Contains($key)) {
+        $previous = $dirs[$key].previous_statusline
+        $previousObj = $dirs[$key].previous_statusline_object
+    }
+    $dirs[$key] = [pscustomobject]@{ config_dir = $ConfigDir; previous_statusline = $previous; previous_statusline_object = $previousObj }
     $config = [ordered]@{
-        supabase_url        = $SupabaseUrl
-        anon_key            = $AnonKey
-        device_token        = $DeviceToken
-        config_dir          = $ConfigDir
-        previous_statusline = $previous
-        previous_statusline_object = $previousObj
+        supabase_url = $SupabaseUrl
+        anon_key     = $AnonKey
+        device_token = $DeviceToken
+        config_dir   = $ConfigDir
+        config_dirs  = $dirs
     }
     # Restrict the ACL while the file is still empty, so the token is never readable by others.
     if (-not (Test-Path -LiteralPath $cfgFile)) { [IO.File]::WriteAllBytes($cfgFile, [byte[]]@()) }

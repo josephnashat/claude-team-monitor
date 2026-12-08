@@ -3,10 +3,14 @@ BeforeAll {
     $script:modulePath = Join-Path (Split-Path -Parent $PSScriptRoot) 'ClaudeMonitor.psm1'
     $script:fixture = Join-Path $PSScriptRoot 'fixtures\statusline.json'
     Import-Module $script:modulePath -Force
+    # Claude Code sets these for hooks; the tests must not inherit them from the runner.
+    $script:savedEnv = @{ CLAUDE_CONFIG_DIR = $env:CLAUDE_CONFIG_DIR; CLAUDE_PROJECT_DIR = $env:CLAUDE_PROJECT_DIR }
+    Remove-Item Env:\CLAUDE_CONFIG_DIR, Env:\CLAUDE_PROJECT_DIR -ErrorAction SilentlyContinue
 }
 
 AfterAll {
     Remove-Item Env:\CLAUDE_MONITOR_HOME -ErrorAction SilentlyContinue
+    foreach ($k in $script:savedEnv.Keys) { if ($script:savedEnv[$k]) { Set-Item ('Env:\' + $k) $script:savedEnv[$k] } }
 }
 
 function script:Set-TestHome { $env:CLAUDE_MONITOR_HOME = Join-Path $TestDrive ('home-' + [guid]::NewGuid().ToString('N')) }
@@ -177,6 +181,21 @@ Describe 'New-ReportPayload' {
         $p.session.project | Should -Be 'b'
         $p.session.title | Should -BeNullOrEmpty
     }
+    It 'takes the project from CLAUDE_PROJECT_DIR and keeps the real cwd' {
+        $env:CLAUDE_PROJECT_DIR = 'D:\x\proj'
+        try {
+            $o = [pscustomobject]@{ session_id = 's1'; cwd = 'D:\x\proj\sub' }
+            $p = New-ReportPayload -Event 'prompt' -HookInput $o -Account $null -Device $script:dev
+            $p.session.project | Should -Be 'proj'
+            $p.session.cwd | Should -Be 'D:\x\proj\sub'
+        } finally { Remove-Item Env:\CLAUDE_PROJECT_DIR -ErrorAction SilentlyContinue }
+    }
+    It 'status line: project from workspace.project_dir, cwd from cwd' {
+        $o = [pscustomobject]@{ session_id = 's1'; cwd = 'D:\x\proj\sub'; workspace = [pscustomobject]@{ current_dir = 'D:\x\proj\sub'; project_dir = 'D:\x\proj' } }
+        $p = New-ReportPayload -Event 'status' -HookInput $o -Account $null -Device $script:dev
+        $p.session.project | Should -Be 'proj'
+        $p.session.cwd | Should -Be 'D:\x\proj\sub'
+    }
 }
 
 Describe 'Test-ShouldSend' {
@@ -207,6 +226,68 @@ Describe 'Test-ShouldSend' {
         $p.session.project = 'q'
         Test-ShouldSend -SessionId 's2' -Payload $p -Now $t0.AddSeconds(4) | Should -BeTrue
         Test-ShouldSend -SessionId 's2' -Payload $p -Now $t0.AddSeconds(5) | Should -BeFalse
+    }
+    It 'keeps a remembered session account when it rewrites the state file' {
+        Save-SessionAccount -SessionId 's3' -Account @{ email = 'a@b.com'; uuid = 'u-1' }
+        $p = Mk 20; $p.account = $null
+        Test-ShouldSend -SessionId 's3' -Payload $p -Now ([datetime]'2026-12-08T10:00:00') | Should -BeTrue
+        (Get-SessionAccount -SessionId 's3').email | Should -Be 'a@b.com'
+    }
+}
+
+Describe 'Session account memory' {
+    BeforeEach { Set-TestHome }
+    It 'remembers the last account per session' {
+        Get-SessionAccount -SessionId 'sx' | Should -BeNullOrEmpty
+        Save-SessionAccount -SessionId 'sx' -Account @{ email = 'a@b.com'; uuid = 'u-1' }
+        Save-SessionAccount -SessionId 'sy' -Account @{ email = 'c@d.com'; uuid = $null }
+        $a = Get-SessionAccount -SessionId 'sx'
+        $a.email | Should -Be 'a@b.com'
+        $a.uuid | Should -Be 'u-1'
+        (Get-SessionAccount -SessionId 'sy').email | Should -Be 'c@d.com'
+    }
+}
+
+Describe 'Resolve-ClaudeConfigDir' {
+    AfterEach { Remove-Item Env:\CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue }
+    It 'prefers CLAUDE_CONFIG_DIR, then config.json config_dir, then the default' {
+        $env:CLAUDE_CONFIG_DIR = 'D:\env-cfg'
+        Resolve-ClaudeConfigDir ([pscustomobject]@{ config_dir = 'D:\cfg' }) | Should -Be 'D:\env-cfg'
+        Remove-Item Env:\CLAUDE_CONFIG_DIR
+        Resolve-ClaudeConfigDir ([pscustomobject]@{ config_dir = 'D:\cfg' }) | Should -Be 'D:\cfg'
+        Resolve-ClaudeConfigDir $null | Should -Be (Join-Path $env:USERPROFILE '.claude')
+    }
+    It 'uses the default folder when installed into several and no env var is set' {
+        $cfg = [pscustomobject]@{ config_dir = 'D:\b'; config_dirs = [pscustomobject]@{ 'd:\a' = [pscustomobject]@{ config_dir = 'D:\a' }; 'd:\b' = [pscustomobject]@{ config_dir = 'D:\b' } } }
+        Resolve-ClaudeConfigDir $cfg | Should -Be (Join-Path $env:USERPROFILE '.claude')
+    }
+}
+
+Describe 'Get-PreviousStatusline' {
+    It 'looks up the entry of the given folder' {
+        $cfg = [pscustomobject]@{ config_dir = 'D:\b'; config_dirs = [pscustomobject]@{
+                'd:\a' = [pscustomobject]@{ config_dir = 'D:\a'; previous_statusline = 'a.cmd' }
+                'd:\b' = [pscustomobject]@{ config_dir = 'D:\b'; previous_statusline = 'b.cmd' } } }
+        Get-PreviousStatusline $cfg 'D:\A\' | Should -Be 'a.cmd'
+        Get-PreviousStatusline $cfg 'D:\b' | Should -Be 'b.cmd'
+        Get-PreviousStatusline $cfg 'D:\c' | Should -BeNullOrEmpty
+    }
+    It 'reads the legacy single-value config for its folder only' {
+        $cfg = [pscustomobject]@{ config_dir = 'D:\a'; previous_statusline = 'old.cmd' }
+        Get-PreviousStatusline $cfg 'D:\a' | Should -Be 'old.cmd'
+        Get-PreviousStatusline $cfg 'D:\other' | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Invoke-ReportCall' {
+    It 'enables TLS 1.2' {
+        $saved = [Net.ServicePointManager]::SecurityProtocol
+        try {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls11
+            Mock Invoke-RestMethod -ModuleName ClaudeMonitor { 'ok' }
+            Invoke-ReportCall -Config ([pscustomobject]@{ supabase_url = 'https://x.example'; anon_key = 'k'; device_token = 't' }) -Payload @{ event = 'prompt' } | Should -Be 'ok'
+            ([Net.ServicePointManager]::SecurityProtocol -band [Net.SecurityProtocolType]::Tls12) | Should -Be ([Net.SecurityProtocolType]::Tls12)
+        } finally { [Net.ServicePointManager]::SecurityProtocol = $saved }
     }
 }
 
