@@ -52,7 +52,7 @@ begin
     foreach w in array array['five_hour','seven_day'] loop
       if p->'limits' ? w and jsonb_typeof(p->'limits'->w) <> 'null' then
         if jsonb_typeof(p->'limits'->w) <> 'object' then return false; end if;
-        if jsonb_typeof(p->'limits'->w->'pct') <> 'number'
+        if jsonb_typeof(p->'limits'->w->'pct') is distinct from 'number'
            or (p->'limits'->w->>'pct')::numeric not between 0 and 100 then return false; end if;
         if p->'limits'->w ? 'resets_at' and jsonb_typeof(p->'limits'->w->'resets_at') <> 'null' then
           if jsonb_typeof(p->'limits'->w->'resets_at') <> 'number' then return false; end if;

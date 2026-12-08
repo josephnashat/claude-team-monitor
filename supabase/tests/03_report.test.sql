@@ -2,7 +2,7 @@ begin;
 create extension if not exists pgtap;
 \ir support/helpers.inc
 
-select plan(34);
+select plan(36);
 
 select tests.make_admin() as admin_id \gset
 select tests.make_account('Main 1', 'Main1@Example.test', 'main') as acct \gset
@@ -74,6 +74,12 @@ select tests.as_anon();
 select is(report(:'tok', tests.pl('status')), 'ok', 'setup call 5 ok');
 reset role;
 select is((select public_ip from sessions where session_id='s1'), '203.0.113.7', 'public_ip_from_header');
+
+-- window without pct is rejected and leaves account_status untouched
+select tests.as_anon();
+select is(report(:'tok', tests.pl('status', p_extra => '{"limits":{"five_hour":{}}}')), 'bad_payload', 'window_without_pct_bad_payload');
+reset role;
+select is((select five_hour_pct from account_status where account_id=:'acct'), 20::numeric, 'window_without_pct_bad_payload: account_status unchanged');
 
 -- no_limits_warning: fresh session s2 on pc-2 gets 3 status reports with no limits
 select tests.as_anon();
