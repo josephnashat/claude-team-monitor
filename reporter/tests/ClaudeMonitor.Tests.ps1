@@ -87,7 +87,7 @@ Describe 'Get-DeviceContext' {
         $d.computer | Should -Be $env:COMPUTERNAME
         $d.user | Should -Be $env:USERNAME
         $d.Keys | Should -Contain 'local_ip'
-        $sw.ElapsedMilliseconds | Should -BeLessThan 5000
+        $sw.ElapsedMilliseconds | Should -BeLessThan 1000
         Test-Path (Join-Path $env:CLAUDE_MONITOR_HOME 'state\device.json') | Should -BeTrue
         (Get-DeviceContext).local_ip | Should -Be $d.local_ip
     }
@@ -142,6 +142,33 @@ Describe 'New-ReportPayload' {
         $p.session.title.Length | Should -Be 500
         foreach ($v in $p.session.Values) { ($null -eq $v -or $v -is [string]) | Should -BeTrue }
         foreach ($v in $p.device.Values) { ($null -eq $v -or $v -is [string]) | Should -BeTrue }
+    }
+    It 'clamps pct to 0..100' {
+        $o = Get-Content $script:fixture -Raw | ConvertFrom-Json
+        $o.rate_limits.five_hour.used_percentage = 100.4
+        $o.rate_limits.seven_day.used_percentage = -1
+        $p = New-ReportPayload -Event 'status' -HookInput $o -Account $null -Device $script:dev
+        $p.limits.five_hour.pct | Should -Be 100
+        $p.limits.seven_day.pct | Should -Be 0
+    }
+    It 'drops non-numeric fields instead of throwing' {
+        $o = Get-Content $script:fixture -Raw | ConvertFrom-Json
+        $o.rate_limits.five_hour.used_percentage = 'abc'
+        $o.context_window.total_input_tokens = 'lots'
+        $o.cost.total_cost_usd = @{ a = 1 }
+        $p = New-ReportPayload -Event 'status' -HookInput $o -Account $null -Device $script:dev
+        $p.limits.ContainsKey('five_hour') | Should -BeFalse
+        $p.limits.seven_day.pct | Should -Be 34
+        $p.usage.ContainsKey('input_tokens') | Should -BeFalse
+        $p.usage.ContainsKey('cost_usd') | Should -BeFalse
+        $p.usage.output_tokens | Should -Be 547
+    }
+    It 'gives a null project for root cwd values' {
+        foreach ($c in '', '/', 'D:') {
+            $o = [pscustomobject]@{ session_id = 's1'; cwd = $c }
+            $p = New-ReportPayload -Event 'prompt' -HookInput $o -Account $null -Device $script:dev
+            $p.session.project | Should -BeNullOrEmpty
+        }
     }
     It 'falls back to cwd for project and tolerates missing fields' {
         $o = [pscustomobject]@{ session_id = 's1'; cwd = 'C:\a\b' }

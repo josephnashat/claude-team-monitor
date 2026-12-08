@@ -103,11 +103,14 @@ function Get-GitBranch {
 function Find-LocalIp {
     $ip = $null
     try {
-        if (Get-Command Get-NetIPConfiguration -ErrorAction SilentlyContinue) {
-            $c = Get-NetIPConfiguration -ErrorAction Stop |
-                Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq 'Up' -and $_.IPv4Address } |
-                Select-Object -First 1
-            if ($c) { $ip = [string]@($c.IPv4Address)[0].IPAddress }
+        foreach ($nic in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            if ($nic.OperationalStatus -ne 'Up') { continue }
+            if ($nic.NetworkInterfaceType -eq 'Loopback' -or $nic.NetworkInterfaceType -eq 'Tunnel') { continue }
+            $props = $nic.GetIPProperties()
+            $gw = $props.GatewayAddresses | Where-Object { $_.Address.AddressFamily -eq 'InterNetwork' -and $_.Address.ToString() -ne '0.0.0.0' } | Select-Object -First 1
+            if (-not $gw) { continue }
+            $ua = $props.UnicastAddresses | Where-Object { $_.Address.AddressFamily -eq 'InterNetwork' } | Select-Object -First 1
+            if ($ua) { $ip = $ua.Address.ToString(); break }
         }
     } catch { $ip = $null }
     if (-not $ip) {
@@ -119,6 +122,27 @@ function Find-LocalIp {
         } catch { $ip = $null }
     }
     return $ip
+}
+
+function ConvertTo-Num {
+    # Returns [double] or $null when the value is missing or not numeric.
+    param($Value)
+    if ($null -eq $Value -or $Value -is [bool]) { return $null }
+    $d = 0.0
+    if ([double]::TryParse([string]$Value, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$d) -and -not [double]::IsNaN($d) -and -not [double]::IsInfinity($d)) { return $d }
+    return $null
+}
+
+function Get-Leaf {
+    param($Path)
+    if ($null -eq $Path) { return $null }
+    try {
+        $t = ([string]$Path).TrimEnd([char]92, '/')
+        if ([string]::IsNullOrEmpty($t)) { return $null }
+        $leaf = [IO.Path]::GetFileName($t)
+        if ([string]::IsNullOrEmpty($leaf)) { return $null }
+        return $leaf
+    } catch { return $null }
 }
 
 function Get-DeviceContext {
@@ -148,8 +172,7 @@ function New-ReportPayload {
     )
     $cwd = Get-Prop $HookInput @('workspace', 'project_dir')
     if (-not $cwd) { $cwd = Get-Prop $HookInput @('cwd') }
-    $project = $null
-    if ($cwd) { $project = Split-Path -Leaf ([string]$cwd).TrimEnd('\', '/') }
+    $project = Get-Leaf $cwd
 
     $payload = @{ v = $script:ReporterVersion; event = $Event }
     if ($Reason) { $payload.reason = (ConvertTo-Str $Reason) }
@@ -177,23 +200,21 @@ function New-ReportPayload {
     }
 
     if ($Event -eq 'status') {
-        $in = Get-Prop $HookInput @('context_window', 'total_input_tokens')
-        $out = Get-Prop $HookInput @('context_window', 'total_output_tokens')
-        $cost = Get-Prop $HookInput @('cost', 'total_cost_usd')
-        if ($null -ne $in -or $null -ne $out -or $null -ne $cost) {
-            $u = @{}
-            if ($null -ne $in) { $u.input_tokens = [int64]$in }
-            if ($null -ne $out) { $u.output_tokens = [int64]$out }
-            if ($null -ne $cost) { $u.cost_usd = [double]$cost }
-            $payload.usage = $u
-        }
+        $in = ConvertTo-Num (Get-Prop $HookInput @('context_window', 'total_input_tokens'))
+        $out = ConvertTo-Num (Get-Prop $HookInput @('context_window', 'total_output_tokens'))
+        $cost = ConvertTo-Num (Get-Prop $HookInput @('cost', 'total_cost_usd'))
+        $u = @{}
+        if ($null -ne $in -and [math]::Abs($in) -lt 9e18) { $u.input_tokens = [int64]$in }
+        if ($null -ne $out -and [math]::Abs($out) -lt 9e18) { $u.output_tokens = [int64]$out }
+        if ($null -ne $cost) { $u.cost_usd = $cost }
+        if ($u.Count -gt 0) { $payload.usage = $u }
         $limits = @{}
         foreach ($w in 'five_hour', 'seven_day') {
-            $pct = Get-Prop $HookInput @('rate_limits', $w, 'used_percentage')
+            $pct = ConvertTo-Num (Get-Prop $HookInput @('rate_limits', $w, 'used_percentage'))
             if ($null -eq $pct) { continue }
-            $win = @{ pct = [math]::Round([double]$pct, 1) }
-            $rs = Get-Prop $HookInput @('rate_limits', $w, 'resets_at')
-            if ($null -ne $rs) { $win.resets_at = [int64]$rs }
+            $win = @{ pct = [math]::Min(100.0, [math]::Max(0.0, [math]::Round($pct, 1))) }
+            $rs = ConvertTo-Num (Get-Prop $HookInput @('rate_limits', $w, 'resets_at'))
+            if ($null -ne $rs -and [math]::Abs($rs) -lt 9e12) { $win.resets_at = [int64]$rs }
             $limits[$w] = $win
         }
         if ($limits.Count -gt 0) { $payload.limits = $limits }
