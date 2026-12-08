@@ -5,7 +5,10 @@ import { withTimeout, onStop, stopPage, check, fmtDate } from './page.js';
 import { ago } from './logic.js';
 
 // Run an async action, showing its outcome in a status element.
-async function act(status, fn, okText) {
+async function act(status, fn, okText, btn) {
+  if (status.dataset.busy) return false; // ignore re-entry (double click / Enter)
+  status.dataset.busy = '1';
+  if (btn) btn.disabled = true;
   status.className = 'muted';
   status.textContent = 'Working...';
   try {
@@ -16,6 +19,9 @@ async function act(status, fn, okText) {
     status.className = 'error';
     status.textContent = e.message;
     return false;
+  } finally {
+    delete status.dataset.busy;
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -71,7 +77,7 @@ function accountForm(a, refresh) {
     const ok = await act(status, async () => {
       const r = a ? await db.from('accounts').update(rec).eq('id', a.id) : await db.from('accounts').insert(rec);
       check(r);
-    }, a ? 'Saved.' : 'Added.');
+    }, a ? 'Saved.' : 'Added.', e.submitter);
     if (ok && !a) refresh();
   } },
   field('Label', input('label', a?.label, { required: true })),
@@ -137,7 +143,7 @@ function devicesSection() {
           const r = await db.rpc('create_device', { p_name: name });
           check(r);
           token = r.data;
-        }, 'Created.');
+        }, 'Created.', e.submitter);
         if (ok) {
           issued = token;
           tokenCard(tokenBox, name, token);
@@ -159,8 +165,8 @@ function deviceRow(v, now, refresh) {
   const status = h('small', { role: 'status' });
   const askConfirm = () => {
     cell.replaceChildren(h('span', null, `Revoke ${v.name}? It stops reporting immediately. `),
-      h('button', { type: 'button', onclick: async () => {
-        const ok = await act(status, async () => check(await db.rpc('revoke_device', { p_id: v.id })), 'Revoked.');
+      h('button', { type: 'button', onclick: async (e) => {
+        const ok = await act(status, async () => check(await db.rpc('revoke_device', { p_id: v.id })), 'Revoked.', e.currentTarget);
         if (ok) refresh();
       } }, 'Confirm revoke'),
       ' ', h('button', { type: 'button', class: 'link', onclick: showButton }, 'Cancel'), status);
@@ -193,7 +199,7 @@ function settingsForm(fields, build, buttons = []) {
     e.preventDefault();
     let patch;
     try { patch = build(e.target); } catch (err) { status.className = 'error'; status.textContent = err.message; return; }
-    await act(status, () => saveSettings(patch), 'Saved.');
+    await act(status, () => saveSettings(patch), 'Saved.', e.submitter);
   } }, ...fields, h('button', { type: 'submit' }, 'Save'), ...buttons.map((b) => b(status)), status);
   return form;
 }
@@ -203,8 +209,8 @@ function alertsSection() {
     const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
     // 'UTC' is the unconfigured database default; suggest the browser zone instead.
     const tz = s.summary_tz && s.summary_tz !== 'UTC' ? s.summary_tz : (browserTz || s.summary_tz || '');
-    const test = (status) => h('button', { type: 'button', onclick: () =>
-      act(status, async () => check(await db.rpc('send_test_alert')), 'Test alert queued. Check Telegram in a few seconds.') },
+    const test = (status) => h('button', { type: 'button', onclick: (e) =>
+      act(status, async () => check(await db.rpc('send_test_alert')), 'Test alert queued. Check Telegram in a few seconds.', e.currentTarget) },
     'Send test');
     return settingsForm([
       field('Telegram chat id (optional)', input('telegram_chat_id', s.telegram_chat_id)),

@@ -87,10 +87,12 @@ function draw(main, d, state, reload) {
     results.replaceChildren(...resultsView(f, d, rows.length >= SESSION_LIMIT, state));
   };
 
-  const opts = (values, current, allLabel) => [h('option', { value: '' }, allLabel),
-    ...values.map((v) => h('option', { value: v, selected: v === current }, v))];
   const devices = [...new Set(rows.map((r) => r.device))].sort();
   const projects = [...new Set(rows.map((r) => r.project_key))].sort();
+  if (!devices.includes(state.device)) state.device = '';
+  if (!projects.includes(state.project)) state.project = '';
+  const opts = (values, current, allLabel) => [h('option', { value: '' }, allLabel),
+    ...values.map((v) => h('option', { value: v, selected: v === current }, v))];
   const filters = h('div', { class: 'filters' },
     h('label', null, h('span', null, 'Date range'),
       h('select', { onchange: (e) => { state.days = Number(e.target.value); reload(); } },
