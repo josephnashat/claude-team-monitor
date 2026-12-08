@@ -93,3 +93,42 @@ tbody tr:hover { background: var(--panel); }
   td::before { content: attr(data-label); font-size: .72rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); display: block; }
   td.title { max-width: none; }
 }
+
+.filters { display: flex; flex-wrap: wrap; gap: .75rem; margin-bottom: .5rem; }
+label > span { display: block; font-size: .8rem; color: var(--muted); margin-bottom: .2rem; }
+input, select, textarea {
+  font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line);
+  border-radius: 4px; padding: .45rem .55rem; max-width: 100%;
+}
+button { color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: .4rem .8rem; }
+button[type=submit] { border: 0; color: var(--bg); background: var(--accent); }
+button.link { background: none; border: 0; color: var(--accent); }
+.sessions details { border: 1px solid var(--line); border-radius: 6px; margin-bottom: .4rem; padding: .45rem .75rem; background: var(--panel); }
+.sessions summary { cursor: pointer; overflow-wrap: anywhere; }
+.sessions summary small { display: inline-block; margin-left: .5rem; }
+.sessions dl { display: grid; grid-template-columns: max-content 1fr; gap: .2rem .9rem; margin: .6rem 0 .2rem; }
+.sessions dt { color: var(--muted); font-size: .8rem; }
+.sessions dd { margin: 0; overflow-wrap: anywhere; }
+h2 button { font-size: .8rem; font-weight: 400; }
+.bars { display: grid; gap: .35rem; max-width: 40rem; }
+.barrow { display: grid; grid-template-columns: minmax(6rem, 12rem) 1fr 2.5rem; gap: .6rem; align-items: center; }
+.barrow .bar { margin: 0; height: 12px; }
+.barrow .n { text-align: right; font-variant-numeric: tabular-nums; }
+.barrow .name { overflow-wrap: anywhere; }
+.toggle { display: inline-flex; margin-left: auto; }
+.toggle button[aria-pressed=true] { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+table.narrow { max-width: 28rem; }
+.setup { margin-bottom: 1rem; }
+.setup h3 { font-size: .95rem; margin: 1rem 0 .4rem; }
+.row-form { display: flex; flex-wrap: wrap; gap: .6rem; align-items: flex-end; padding: .5rem 0; border-bottom: 1px solid var(--line); }
+.row-form small { flex-basis: 100%; }
+.token-card { border: 1px solid var(--alert); border-radius: 6px; padding: .6rem .9rem; margin: .5rem 0; }
+.token-card textarea { width: 100%; font-family: ui-monospace, Consolas, monospace; font-size: .8rem; }
+.actions { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; margin-top: .4rem; }
+.usage { margin-top: .75rem; max-width: 30rem; }
+@media (max-width: 800px) {
+  .barrow { grid-template-columns: 1fr 2.5rem; }
+  .barrow .bar { grid-column: 1 / -1; grid-row: 2; }
+  .row-form label, .row-form input, .row-form select { width: 100%; }
+  h1 { flex-wrap: wrap; }
+}

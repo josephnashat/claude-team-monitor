@@ -70,7 +70,8 @@ export function ago(ts, now) {
 export function toCsv(rows, columns) {
   const cell = (v) => {
     if (v == null) return '';
-    const s = String(v);
+    let s = String(v);
+    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`; // neutralise spreadsheet formulas
     return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   return [columns, ...(rows || []).map((r) => columns.map((c) => r[c]))]

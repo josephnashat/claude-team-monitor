@@ -68,6 +68,11 @@ test('toCsv quotes commas, quotes, newlines', () => {
   assert.equal(csv, 'a,b,c\r\n"x,y","say ""hi""",\r\n1,"l1\nl2",2');
 });
 
+test('toCsv neutralises spreadsheet formulas', () => {
+  const csv = toCsv([{ a: '=SUM(A1)', b: '+1', c: '-2', d: '@x', e: '\tt', f: 'ok=1' }], ['a', 'b', 'c', 'd', 'e', 'f']);
+  assert.equal(csv, "a,b,c,d,e,f\r\n'=SUM(A1),'+1,'-2,'@x,'\tt,ok=1");
+});
+
 test('groupTotals sums tokens, cost, hours', () => {
   const rows = [
     { project: 'A', input_tokens: 10, output_tokens: 5, cost_usd: 1.5, started_at: '2026-12-08T08:00:00Z', ended_at: '2026-12-08T09:30:00Z', last_seen_at: '2026-12-08T09:00:00Z' },

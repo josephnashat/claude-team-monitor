@@ -1,0 +1,262 @@
+import { db } from './db.js';
+import { h } from './dom.js';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
+import { withTimeout, onStop, stopPage, check, fmtDate } from './page.js';
+import { ago } from './logic.js';
+
+// Run an async action, showing its outcome in a status element.
+async function act(status, fn, okText) {
+  status.className = 'muted';
+  status.textContent = 'Working...';
+  try {
+    await withTimeout(fn());
+    status.textContent = okText;
+    return true;
+  } catch (e) {
+    status.className = 'error';
+    status.textContent = e.message;
+    return false;
+  }
+}
+
+// A section that loads its own data so one failure (or redraw) does not disturb the others.
+function section(title, load, draw) {
+  const body = h('div');
+  const el = h('section', { class: 'card setup' }, h('h2', null, title), body);
+  let alive = true;
+  onStop(() => { alive = false; });
+  const refresh = async () => {
+    try {
+      const d = await withTimeout(load());
+      if (alive) body.replaceChildren(...[].concat(draw(d, refresh)));
+    } catch (e) {
+      if (alive) {
+        body.replaceChildren(h('p', { class: 'error', role: 'alert' }, `Could not load: ${e.message}`),
+          h('button', { type: 'button', onclick: refresh }, 'Retry'));
+      }
+    }
+  };
+  body.append(h('p', { class: 'muted' }, 'Loading...'));
+  refresh();
+  return el;
+}
+
+const field = (label, input) => h('label', null, h('span', null, label), input);
+const input = (name, value, attrs) => h('input', { name, value: value ?? '', ...attrs });
+
+// Reads a numeric field, validating range; returns number or throws a readable error.
+function num(form, name, label, min, max, integer = false) {
+  const raw = form.elements[name].value.trim();
+  const v = Number(raw);
+  if (raw === '' || !Number.isFinite(v) || v < min || v > max || (integer && !Number.isInteger(v))) {
+    throw new Error(`${label} must be ${integer ? 'a whole number' : 'a number'} from ${min} to ${max}.`);
+  }
+  return v;
+}
+
+function validZone(tz) {
+  try { new Intl.DateTimeFormat('en', { timeZone: tz }); return true; } catch { return false; }
+}
+
+// ---- Accounts ----
+function accountForm(a, refresh) {
+  const status = h('small', { role: 'status' });
+  const kind = h('select', { name: 'kind' },
+    ['main', 'backup'].map((k) => h('option', { value: k, selected: a?.kind === k }, k)));
+  const form = h('form', { class: 'row-form', onsubmit: async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const rec = { label: f.label.value.trim(), email: f.email.value.trim(), kind: f.kind.value, owner: f.owner.value.trim() || null };
+    if (!rec.label || !rec.email) { status.className = 'error'; status.textContent = 'Label and email are required.'; return; }
+    const ok = await act(status, async () => {
+      const r = a ? await db.from('accounts').update(rec).eq('id', a.id) : await db.from('accounts').insert(rec);
+      check(r);
+    }, a ? 'Saved.' : 'Added.');
+    if (ok && !a) refresh();
+  } },
+  field('Label', input('label', a?.label, { required: true })),
+  field('Email', input('email', a?.email, { type: 'email', required: true })),
+  field('Kind', kind),
+  field('Owner', input('owner', a?.owner)),
+  h('button', { type: 'submit' }, a ? 'Save' : 'Add account'),
+  status);
+  return form;
+}
+
+function accountsSection() {
+  return section('Accounts',
+    async () => { const r = await db.from('accounts').select('*').order('label'); check(r); return r.data; },
+    (accounts, refresh) => [
+      ...accounts.map((a) => accountForm(a, refresh)),
+      h('h3', null, 'Add account'),
+      accountForm(null, refresh),
+    ]);
+}
+
+// ---- Devices ----
+let issued = null; // plain token; held in memory only while this page is open
+
+function installCommand(token) {
+  return `powershell -ExecutionPolicy Bypass -File install.ps1 -SupabaseUrl ${SUPABASE_URL} -AnonKey ${SUPABASE_ANON_KEY} -DeviceToken ${token}`;
+}
+
+function tokenCard(box, name, token) {
+  const area = h('textarea', { readonly: true, rows: 4, 'aria-label': 'Install command' }, installCommand(token));
+  const status = h('small', { role: 'status' });
+  const copy = h('button', { type: 'button', onclick: async () => {
+    try {
+      await navigator.clipboard.writeText(area.value);
+      status.textContent = 'Copied.';
+    } catch {
+      area.focus();
+      area.select();
+      status.textContent = 'Copy was refused. The text is selected, press Ctrl+C.';
+    }
+  } }, 'Copy');
+  const done = h('button', { type: 'button', class: 'link', onclick: () => { issued = null; box.replaceChildren(); } }, 'Done, hide it');
+  box.replaceChildren(h('div', { class: 'token-card' },
+    h('strong', null, `Device "${name}" created.`),
+    h('p', { class: 'error' }, 'This token is shown once. Copy the command now; it cannot be shown again.'),
+    area, h('div', { class: 'actions' }, copy, done, status)));
+}
+
+function devicesSection() {
+  const tokenBox = h('div');
+  const status = h('small', { role: 'status' });
+  onStop(() => { issued = null; });
+  const el = section('Devices',
+    async () => { const r = await db.from('devices').select('*').order('name'); check(r); return r.data; },
+    (devices, refresh) => {
+      const now = new Date();
+      const create = h('form', { class: 'row-form', onsubmit: async (e) => {
+        e.preventDefault();
+        const name = e.target.name.value.trim();
+        if (!name) { status.className = 'error'; status.textContent = 'Name is required.'; return; }
+        let token = null;
+        const ok = await act(status, async () => {
+          const r = await db.rpc('create_device', { p_name: name });
+          check(r);
+          token = r.data;
+        }, 'Created.');
+        if (ok) {
+          issued = token;
+          tokenCard(tokenBox, name, token);
+          e.target.reset();
+          refresh();
+        }
+      } }, field('New device name', input('name', '', { required: true })), h('button', { type: 'submit' }, 'Create'), status);
+      const list = devices.length === 0 ? h('p', { class: 'muted' }, 'No devices.') : h('table', null,
+        h('thead', null, h('tr', null, ['Device', 'Reporter', 'Last seen', ''].map((c) => h('th', { scope: 'col' }, c)))),
+        h('tbody', null, devices.map((v) => deviceRow(v, now, refresh))));
+      return [create, tokenBox, list];
+    });
+  if (issued) tokenCard(tokenBox, 'new device', issued);
+  return el;
+}
+
+function deviceRow(v, now, refresh) {
+  const cell = h('td', { 'data-label': 'Action' });
+  const status = h('small', { role: 'status' });
+  const askConfirm = () => {
+    cell.replaceChildren(h('span', null, `Revoke ${v.name}? It stops reporting immediately. `),
+      h('button', { type: 'button', onclick: async () => {
+        const ok = await act(status, async () => check(await db.rpc('revoke_device', { p_id: v.id })), 'Revoked.');
+        if (ok) refresh();
+      } }, 'Confirm revoke'),
+      ' ', h('button', { type: 'button', class: 'link', onclick: showButton }, 'Cancel'), status);
+  };
+  const showButton = () => cell.replaceChildren(h('button', { type: 'button', onclick: askConfirm }, 'Revoke'), status);
+  if (v.revoked_at) cell.append(h('span', { class: 'muted' }, `revoked ${ago(v.revoked_at, now)}`));
+  else showButton();
+  return h('tr', null,
+    h('td', { 'data-label': 'Device' }, h('strong', null, v.name)),
+    h('td', { 'data-label': 'Reporter' }, v.reporter_version || '-'),
+    h('td', { 'data-label': 'Last seen' }, v.last_seen_at ? fmtDate(v.last_seen_at) : 'never'),
+    cell);
+}
+
+// ---- Settings (Alerts, Housekeeping) ----
+async function loadSettings() {
+  const r = await db.from('settings').select('*').eq('id', 1).maybeSingle();
+  check(r);
+  return r.data || {};
+}
+
+async function saveSettings(patch) {
+  const r = await db.from('settings').update(patch).eq('id', 1);
+  check(r);
+}
+
+function settingsForm(fields, build, buttons = []) {
+  const status = h('small', { role: 'status' });
+  const form = h('form', { class: 'row-form', onsubmit: async (e) => {
+    e.preventDefault();
+    let patch;
+    try { patch = build(e.target); } catch (err) { status.className = 'error'; status.textContent = err.message; return; }
+    await act(status, () => saveSettings(patch), 'Saved.');
+  } }, ...fields, h('button', { type: 'submit' }, 'Save'), ...buttons.map((b) => b(status)), status);
+  return form;
+}
+
+function alertsSection() {
+  return section('Alerts', loadSettings, (s) => {
+    const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    // 'UTC' is the unconfigured database default; suggest the browser zone instead.
+    const tz = s.summary_tz && s.summary_tz !== 'UTC' ? s.summary_tz : (browserTz || s.summary_tz || '');
+    const test = (status) => h('button', { type: 'button', onclick: () =>
+      act(status, async () => check(await db.rpc('send_test_alert')), 'Test alert queued. Check Telegram in a few seconds.') },
+    'Send test');
+    return settingsForm([
+      field('Telegram chat id (optional)', input('telegram_chat_id', s.telegram_chat_id)),
+      field('Weekly alert at % used', input('weekly_alert_pct', s.weekly_alert_pct, { type: 'number', min: 1, max: 100, step: 'any' })),
+      field('Idle alert after (hours)', input('idle_alert_hours', s.idle_alert_hours, { type: 'number', min: 1, step: 'any' })),
+      field('Device quiet after (days)', input('quiet_device_days', s.quiet_device_days, { type: 'number', min: 1, step: 1 })),
+      field('Summary day (0 = Sunday)', input('summary_dow', s.summary_dow, { type: 'number', min: 0, max: 6, step: 1 })),
+      field('Summary hour (0-23)', input('summary_hour', s.summary_hour, { type: 'number', min: 0, max: 23, step: 1 })),
+      field('Summary time zone', input('summary_tz', tz, { required: true, placeholder: 'e.g. Europe/Berlin' })),
+    ], (f) => {
+      const zone = f.summary_tz.value.trim();
+      if (!zone || !validZone(zone)) throw new Error('Time zone must be a valid IANA zone such as Europe/Berlin.');
+      return {
+        telegram_chat_id: f.telegram_chat_id.value.trim() || null,
+        weekly_alert_pct: num(f, 'weekly_alert_pct', 'Weekly alert %', 1, 100),
+        idle_alert_hours: num(f, 'idle_alert_hours', 'Idle alert hours', 1, 24 * 365),
+        quiet_device_days: num(f, 'quiet_device_days', 'Quiet days', 1, 3650, true),
+        summary_dow: num(f, 'summary_dow', 'Summary day', 0, 6, true),
+        summary_hour: num(f, 'summary_hour', 'Summary hour', 0, 23, true),
+        summary_tz: zone,
+      };
+    }, [test]);
+  });
+}
+
+function housekeepingSection() {
+  return section('Housekeeping', async () => {
+    const [s, u] = await Promise.all([loadSettings(), db.rpc('db_usage')]);
+    check(u);
+    return { s, usage: Array.isArray(u.data) ? u.data[0] : u.data };
+  }, ({ s, usage }) => {
+    const mb = (n) => `${(Number(n) / 1048576).toFixed(1)} MB`;
+    const pct = usage ? Math.min(100, (Number(usage.bytes) / Number(usage.limit_bytes)) * 100) : 0;
+    const fill = h('span');
+    fill.style.width = `${pct}%`;
+    return [
+      settingsForm([
+        field('Keep data (days)', input('retention_days', s.retention_days, { type: 'number', min: 1, step: 1 })),
+        field('Free an account after no reports (hours)', input('timeout_hours', s.timeout_hours, { type: 'number', min: 1, step: 'any' })),
+      ], (f) => ({
+        retention_days: num(f, 'retention_days', 'Retention days', 1, 3650, true),
+        timeout_hours: num(f, 'timeout_hours', 'Timeout hours', 1, 24 * 365),
+      })),
+      usage ? h('div', { class: 'usage' },
+        h('div', { class: pct >= 90 ? 'bar hot' : pct >= 70 ? 'bar warm' : 'bar' }, fill),
+        h('small', null, `Database: ${mb(usage.bytes)} of ${mb(usage.limit_bytes)} (${pct.toFixed(1)}%)`))
+        : h('p', { class: 'muted' }, 'Database usage unavailable.'),
+    ];
+  });
+}
+
+export function renderSetup(main) {
+  stopPage();
+  main.replaceChildren(h('h1', null, 'Setup'), accountsSection(), devicesSection(), alertsSection(), housekeepingSection());
+}

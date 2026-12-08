@@ -2,24 +2,25 @@ import { db } from './db.js';
 import { ensureAdmin, signOut } from './auth.js';
 import { h } from './dom.js';
 import { renderOverview, stopOverview } from './overview.js';
+import { renderAccount } from './account.js';
+import { renderDemand } from './demand.js';
+import { renderSetup } from './setup.js';
+import { stopPage } from './page.js';
 
 const main = document.getElementById('main');
-
-function placeholder(title) {
-  return (el) => el.replaceChildren(h('h1', null, title), h('p', { class: 'muted' }, 'Not available yet.'));
-}
 
 const ACCOUNT_RE = /^account-[0-9a-f-]{36}$/i;
 const routes = {
   overview: renderOverview,
-  demand: placeholder('Demand'),
-  setup: placeholder('Setup'),
+  demand: renderDemand,
+  setup: renderSetup,
 };
 
 function route() {
   const name = location.hash.slice(1) || 'overview';
   stopOverview();
-  const view = ACCOUNT_RE.test(name) ? placeholder('Account') : routes[name];
+  stopPage();
+  const view = ACCOUNT_RE.test(name) ? renderAccount : routes[name];
   document.querySelectorAll('#nav a').forEach((a) => {
     a.toggleAttribute('aria-current', a.dataset.route === name);
   });
