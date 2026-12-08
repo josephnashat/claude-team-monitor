@@ -82,6 +82,9 @@ reset role;
 select is((select five_hour_pct from account_status where account_id=:'acct'), 20::numeric, 'window_without_pct_bad_payload: account_status unchanged');
 
 -- no_limits_warning: fresh session s2 on pc-2 gets 3 status reports with no limits
+-- (only status reports after the session has worked count, so s2 starts as a working session)
+insert into sessions (session_id, account_id, device_id, last_working_at)
+  select 's2', :'acct', id, now() from devices where name = 'pc-2';
 select tests.as_anon();
 select is(report(:'tok2', jsonb_set(tests.pl('status'), '{session,id}', '"s2"')), 'ok', 'setup call 6 ok');
 select is(report(:'tok2', jsonb_set(tests.pl('status'), '{session,id}', '"s2"')), 'ok', 'setup call 7 ok');
