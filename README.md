@@ -88,14 +88,40 @@ Open **Setup** in the panel.
 
 **Uninstall:** in PowerShell run `powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\ClaudeMonitor\uninstall.ps1"`. It removes the hooks and restores your previous status line. If you installed into several Claude config folders (`-ConfigDir`), run it once per folder with the same `-ConfigDir`; the reporter folder is deleted after the last one. You can also revoke the device in the panel.
 
-## 7. Troubleshooting
+## 7. Overview insights and alerts
+
+The **Overview** page shows 4 cards and 4 charts:
+- Cards: **Working now**, **Backups free**, **Limits hit this week** (compared with last week), and **Usage this week** (tokens and a cost estimate; on the Team plan this cost is only Claude Code's estimate, not a bill).
+- Charts: **Today: who worked when**, **Tokens per day** (14 days, main vs backup), **Top projects this week**, and **Backup usage this week**.
+- A week starts on Monday, in the time zone you set on **Setup**.
+- If an account has more than one open session, press **+N more sessions** to list them all.
+- Press the **✕** on a warning to hide it. It stays hidden on every browser until the same problem happens again.
+
+Telegram also sends "✅ <name> is available again (5-hour limit reset)" (or "weekly limit reset", or just "limit reset") once, when a limited account can be used again. It is not sent while the other limit is still full.
+
+## 8. Notify Joe from Claude Code
+
+Developers can send you a message from inside Claude Code:
+
+- `/notify-joe <message>` sends it now.
+- `/notify-joe when <condition>: <message>` makes Claude keep working and send it only when the condition is true. If Claude cannot check the condition, it tells the developer instead.
+
+It arrives on Telegram as "📣 <PC> · <account> (<project>): <message>" (with "Condition met: ..." when there was a condition), and in a **Notifications** list on the Overview, where you can press **✕** to clear it.
+
+Limits: the message can be 500 characters, the condition 200, and each PC can send 20 per hour. Each use costs that account a few hundred tokens.
+
+To get the command on a computer, run the install command again (step 6) with the same values. You do not need a new device. The install command is only shown once; if you no longer have it, the same three values are saved in `%LOCALAPPDATA%\ClaudeMonitor\config.json` on that computer. Download the latest `reporter` folder first, so the new files are used.
+
+**Updating an existing setup:** run `npx supabase db push` again to add the new database parts. The website updates by itself after you push to `main`.
+
+## 9. Troubleshooting
 
 - **The panel does not load or says it cannot reach the database:** free Supabase projects pause after a week without use. Open the Supabase dashboard and press **Restore project**, wait a few minutes, and reload.
 - **"Unidentified account" or a device shows no account:** the Claude account email is not in the list in Setup (or has a typo). Add it, or fix it. Make sure the user is logged in to Claude Code with that account.
 - **Nothing appears for a computer:** read the reporter log at `%LOCALAPPDATA%\ClaudeMonitor\reporter.log`. Errors such as "send failed" usually mean a wrong URL or key, no internet, or a revoked device. Create a new device and re-run the install command.
 - **Login code rejected:** check that your computer clock is correct.
 
-## 8. For developers
+## 10. For developers
 
 - Install: `npm install`
 - Local database (needs Docker): `npx supabase start`, then `npx supabase db reset` (applies migrations and `supabase/seed.sql`, which holds fake `example.com` data only).
