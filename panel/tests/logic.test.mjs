@@ -1,7 +1,7 @@
 process.env.TZ = 'UTC';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, switchable, stuckGroups, optionGroups, switchStatusText, movedAway, rowBlockReason, promptBlockReason, limitText, promptStatusText, atLimitAccountIds, needsUpdate } from '../js/logic.js';
+import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, switchable, stuckGroups, optionGroups, switchStatusText, movedAway, rowBlockReason, promptBlockReason, limitText, promptStatusText, atLimitAccountIds, needsUpdate, cancellable, clockHM, HM_OPTIONS } from '../js/logic.js';
 
 const now = new Date('2026-12-08T12:00:00Z');
 const minAgo = (m) => new Date(now.getTime() - m * 60000).toISOString();
@@ -357,15 +357,40 @@ test('rowBlockReason: busy working (fresh) but stale working is fine', () => {
   assert.equal(rowBlockReason(prow({ state: 'working', last_working_at: minAgo(5) }), pdev(), pctx()), 'busy working');
   assert.equal(rowBlockReason(prow({ state: 'working', last_working_at: minAgo(7 * 60) }), pdev(), pctx()), null);
 });
-test('rowBlockReason: switch in progress from an open request of either kind', () => {
-  for (const kind of ['switch', 'prompt']) for (const status of ['pending', 'picked_up', 'started', 'needs_sign_in']) {
-    const requests = [{ device_id: 'd1', session_id: 'abc', kind, status, updated_at: minAgo(1) }];
+test('rowBlockReason: switch in progress from an open switch request', () => {
+  for (const status of ['pending', 'picked_up', 'started', 'needs_sign_in']) {
+    const requests = [{ device_id: 'd1', session_id: 'abc', kind: 'switch', status, updated_at: minAgo(1) }];
     assert.equal(rowBlockReason(prow(), pdev(), pctx({ requests })), 'switch in progress');
   }
   const closed = [{ device_id: 'd1', session_id: 'abc', kind: 'switch', status: 'failed', updated_at: minAgo(1) }];
   assert.equal(rowBlockReason(prow(), pdev(), pctx({ requests: closed })), null);
   const other = [{ device_id: 'd1', session_id: 'zzz', kind: 'switch', status: 'pending', updated_at: minAgo(1) }];
   assert.equal(rowBlockReason(prow(), pdev(), pctx({ requests: other })), null);
+});
+test('rowBlockReason: an open prompt never blocks a switch, but blocks another prompt', () => {
+  for (const status of ['pending', 'picked_up', 'started']) {
+    const requests = [{ device_id: 'd1', session_id: 'abc', kind: 'prompt', status, updated_at: minAgo(1) }];
+    assert.equal(rowBlockReason(prow(), pdev(), pctx({ requests })), null);
+    assert.equal(promptBlockReason(prow(), pdev(), pctx({ requests })), 'switch in progress');
+  }
+  const sw = [{ device_id: 'd1', session_id: 'abc', kind: 'switch', status: 'started', updated_at: minAgo(1) }];
+  assert.equal(promptBlockReason(prow(), pdev(), pctx({ requests: sw })), 'switch in progress');
+});
+test('cancellable: switches while pending, prompts while pending, picked_up or started', () => {
+  const c = (kind, status) => cancellable({ kind, status });
+  assert.deepEqual(['pending', 'picked_up', 'started', 'needs_sign_in', 'done'].map((st) => c('switch', st)),
+    [true, false, false, false, false]);
+  assert.deepEqual(['pending', 'picked_up', 'started', 'answered', 'failed', 'expired', 'cancelled'].map((st) => c('prompt', st)),
+    [true, true, true, false, false, false, false]);
+  assert.equal(cancellable({ status: 'pending' }), true);
+  assert.equal(cancellable(null), false);
+});
+test('clockHM: 24-hour HH:MM with hourCycle h23 (never 24:05)', () => {
+  assert.deepEqual(HM_OPTIONS, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  assert.equal(clockHM('2026-12-08T00:05:00Z'), '00:05');
+  assert.equal(clockHM('2026-12-08T13:42:00Z'), '13:42');
+  assert.equal(clockHM(null), '');
+  assert.equal(promptStatusText({ status: 'answered', answered_at: '2026-12-08T00:05:00Z' }), 'Answered 00:05');
 });
 test('rowBlockReason: moved to <label> (newer row, or done request); beats the other reasons', () => {
   const newer = prow({ id: 's2', account_id: 'a2', last_seen_at: minAgo(0) });

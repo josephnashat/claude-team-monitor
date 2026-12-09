@@ -1,7 +1,7 @@
 // Prompts to sessions: the send dialog, the status line and the prompt/answer box of a session row.
 import { db } from './db.js';
 import { h } from './dom.js';
-import { promptStatusText } from './logic.js';
+import { promptStatusText, cancellable, clockHM } from './logic.js';
 import { fmtDate, onStop } from './page.js';
 import { cancelSwitchButton } from './switch.js';
 
@@ -15,21 +15,21 @@ const BADGE_CLASS = {
 // Prompt/answer boxes the admin has opened; survives the Overview refresh.
 const openBoxes = new Set();
 
-const hm = (ts) => (ts ? new Date(ts).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false }) : '');
+const hm = (ts) => (ts ? clockHM(ts) : '');
 
 export function promptStatusBadge(req) {
   return h('span', { class: `badge ${BADGE_CLASS[req.status] || 'sw-off'}`, title: fmtDate(req.updated_at) },
     promptStatusText(req));
 }
 
-// "Prompt sent 10:42 → answered 10:47", or "Prompt sent 10:42" with a status badge (and Cancel while pending).
+// "Prompt sent 10:42 → answered 10:47", or "Prompt sent 10:42" with a status badge (and Cancel until it ends).
 export function promptStatusLine(req, onChange) {
   if (req.status === 'answered') {
     const s = promptStatusText(req);
     return h('span', { class: 'pr-line' }, `Prompt sent ${hm(req.created_at)} → ${s.charAt(0).toLowerCase()}${s.slice(1)}`);
   }
   return h('span', { class: 'pr-line' }, `Prompt sent ${hm(req.created_at)} `, promptStatusBadge(req),
-    req.status === 'pending' ? cancelSwitchButton(req, onChange) : null);
+    cancellable(req) ? cancelSwitchButton(req, onChange) : null);
 }
 
 // Expandable box with Joe's prompt and Claude's answer (text is removed after 7 days).
@@ -143,7 +143,7 @@ export function openPromptDialog(sessionRowIds, onDone) {
         list.replaceChildren(...data.map((r) => h('li', null,
           h('strong', null, titles.get(r.session_row) || r.session_id), ' ',
           promptStatusBadge(r),
-          r.status === 'pending' ? cancelSwitchButton(r, refresh) : null)));
+          cancellable(r) ? cancelSwitchButton(r, refresh) : null)));
         again = data.some((r) => OPEN.includes(r.status));
       } catch (e) {
         if (dlg.isConnected) error.replaceChildren(fail(e));

@@ -26,7 +26,7 @@ export function liveState(sessions, now, idleAlertHours = 3) {
 
 function fmtWhen(ts) {
   return new Date(ms(ts)).toLocaleString('en-US', {
-    weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false,
+    weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   }).replace(',', '');
 }
 
@@ -319,7 +319,8 @@ const accountLabel = (accountsById, id) => {
 };
 
 // Why a row cannot be selected for a switch (or a prompt, with minVersion/limit), else null.
-function blockReason(session, device, ctx, minVersion, checkLimit) {
+// An open prompt never blocks a switch (the switch replaces it); it blocks another prompt.
+function blockReason(session, device, ctx, minVersion, forPrompt) {
   const { now, idleAlertHours = 3, sessions = [], requests = [], accountsById, blockedAccountIds } = ctx || {};
   const mine = requests.filter((r) => r.device_id === session.device_id && r.session_id === session.session_id);
   const latestSwitch = mine.filter((r) => r.kind !== 'prompt')
@@ -330,12 +331,12 @@ function blockReason(session, device, ctx, minVersion, checkLimit) {
       && o.account_id !== session.account_id && ms(o.last_seen_at) > ms(session.last_seen_at));
     return `moved to ${accountLabel(accountsById, newer ? newer.account_id : latestSwitch.to_account)}`;
   }
-  if (mine.some((r) => OPEN_STATUSES.has(r.status))) return 'switch in progress';
+  if (mine.some((r) => OPEN_STATUSES.has(r.status) && (forPrompt || r.kind !== 'prompt'))) return 'switch in progress';
   const staleMs = 2 * (Number(idleAlertHours) || 3) * HOUR;
   const busy = session.state === 'working'
     && (session.last_working_at == null || ms(now) - ms(session.last_working_at) <= staleMs);
   if (busy) return 'busy working';
-  if (checkLimit && (blockedAccountIds instanceof Set ? blockedAccountIds.has(session.account_id)
+  if (forPrompt && (blockedAccountIds instanceof Set ? blockedAccountIds.has(session.account_id)
     : (blockedAccountIds || []).includes(session.account_id))) return 'account at limit: switch it instead';
   if (!device?.reporter_version || semverLt(device.reporter_version, minVersion)) return updateReporter;
   return null;
@@ -347,6 +348,18 @@ export function rowBlockReason(session, device, ctx) {
 
 export function promptBlockReason(session, device, ctx) {
   return blockReason(session, device, ctx, PROMPT_MIN_VERSION, true);
+}
+
+// Cancel is offered for a switch while pending, for a prompt until it ends (cancel_switch matches).
+export function cancellable(req) {
+  if (!req) return false;
+  return req.kind === 'prompt' ? ['pending', 'picked_up', 'started'].includes(req.status) : req.status === 'pending';
+}
+
+// HH:MM on a 24-hour clock; hourCycle h23 never renders midnight as 24:05 (hour12: false can).
+export const HM_OPTIONS = Object.freeze({ hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+export function clockHM(ts) {
+  return ts == null ? '' : new Date(ms(ts)).toLocaleTimeString('en-US', HM_OPTIONS);
 }
 
 export function limitText(pct, resetsAt, now, name) {
@@ -362,8 +375,7 @@ export function promptStatusText(req) {
     case 'started': return 'Waiting for the answer…';
     case 'answered': {
       const t = req.answered_at ?? req.updated_at;
-      const hm = t == null ? '' : new Date(ms(t)).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
-      return `Answered ${hm}`;
+      return `Answered ${clockHM(t)}`;
     }
     case 'failed': return `Prompt failed: ${req.reason || 'unknown'}`;
     case 'expired': return 'Prompt expired';
