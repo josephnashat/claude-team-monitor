@@ -176,3 +176,28 @@ export function visibleWarnings(list, dismissals) {
   const hidden = new Set((dismissals || []).map((d) => `${d.device_id}|${d.kind}|${d.fingerprint}`));
   return (list || []).filter((w) => !hidden.has(warningKey(w)));
 }
+
+// 15-minute slot number (0..96) as "HH:MM"; 96 is "24:00".
+export function slotTime(slot) {
+  const m = Math.max(0, Math.min(96, Number(slot) || 0)) * 15;
+  return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+// 'YYYY-MM-DD' -> '9 Dec' (string parsing only: no time-zone shift).
+export function dayLabel(day) {
+  const [, m, d] = String(day ?? '').split('-').map((x) => parseInt(x, 10));
+  return m >= 1 && m <= 12 && d ? `${d} ${MONTHS[m - 1]}` : String(day ?? '');
+}
+
+export function fmtHours(n) {
+  return `${round1(Number(n) || 0)} h`;
+}
+
+// Change vs last week for the "Limits hit" card.
+export function deltaText(delta) {
+  const d = Number(delta) || 0;
+  if (d > 0) return `▲${d} vs last week`;
+  if (d < 0) return `▼${-d} vs last week`;
+  return 'same as last week';
+}

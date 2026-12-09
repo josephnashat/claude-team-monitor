@@ -1,7 +1,7 @@
 process.env.TZ = 'UTC';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings } from '../js/logic.js';
+import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText } from '../js/logic.js';
 
 const now = new Date('2026-12-08T12:00:00Z');
 const minAgo = (m) => new Date(now.getTime() - m * 60000).toISOString();
@@ -188,4 +188,29 @@ test('visibleWarnings hides dismissed warnings until the fingerprint changes', (
   assert.deepEqual(visibleWarnings(null, dis), []);
   assert.equal(warningKey(w), warningKey({ ...w, text: 'changed' }));
   assert.notEqual(warningKey(w), warningKey({ ...w, fingerprint: 'fp2' }));
+});
+
+test('slotTime: slot boundaries', () => {
+  assert.equal(slotTime(0), '00:00');
+  assert.equal(slotTime(37), '09:15');
+  assert.equal(slotTime(96), '24:00');
+  assert.equal(slotTime(200), '24:00');
+});
+
+test('dayLabel: no time-zone shift, bad input passes through', () => {
+  assert.equal(dayLabel('2026-12-09'), '9 Dec');
+  assert.equal(dayLabel('2026-01-01'), '1 Jan');
+  assert.equal(dayLabel('junk'), 'junk');
+});
+
+test('fmtHours: numeric strings and one decimal', () => {
+  assert.equal(fmtHours('3.50'), '3.5 h');
+  assert.equal(fmtHours(2), '2 h');
+  assert.equal(fmtHours(null), '0 h');
+});
+
+test('deltaText: up, down, same', () => {
+  assert.equal(deltaText(2), '▲2 vs last week');
+  assert.equal(deltaText(-3), '▼3 vs last week');
+  assert.equal(deltaText(0), 'same as last week');
 });

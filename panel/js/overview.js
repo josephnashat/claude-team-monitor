@@ -1,6 +1,7 @@
 import { db } from './db.js';
 import { h } from './dom.js';
-import { liveState, limitView, forecast, ago, semverLt } from './logic.js';
+import { liveState, limitView, forecast, ago, semverLt, visibleWarnings } from './logic.js';
+import { renderInsights } from './insights.js';
 
 const LIVE_WINDOW_MS = 10 * 60000;
 const SAMPLE_WINDOW_MS = 6 * 3600000;
@@ -10,6 +11,8 @@ const ACCOUNT_STATE = { free: 'free', in_use: 'in use', possibly_free: 'possibly
 const LOAD_TIMEOUT_MS = 10000;
 
 let cleanup = null;
+// Account ids whose "+N more sessions" list is open; survives refreshes.
+const expanded = new Set();
 
 function withTimeout(promise, ms) {
   let t;
@@ -28,7 +31,7 @@ async function load() {
   const now = Date.now();
   const since = new Date(now - LIVE_WINDOW_MS).toISOString();
   const samplesSince = new Date(now - SAMPLE_WINDOW_MS).toISOString();
-  const [accounts, status, sessions, devices, samples, settings, next] = await withTimeout(Promise.all([
+  const [accounts, status, sessions, devices, samples, settings, next, insights, dismissals] = await withTimeout(Promise.all([
     db.from('accounts').select('*').order('label'),
     db.from('account_status').select('*'),
     db.from('sessions').select('*').neq('state', 'ended').gte('last_seen_at', since),
@@ -36,6 +39,8 @@ async function load() {
     db.from('limit_samples').select('account_id, at, five_hour_pct, seven_day_pct').gte('at', samplesSince),
     db.from('settings').select('*').eq('id', 1).maybeSingle(),
     db.rpc('next_backup'),
+    db.rpc('overview_insights'),
+    db.from('warning_dismissals').select('*'),
   ]), LOAD_TIMEOUT_MS);
   for (const r of [accounts, status, sessions, devices, samples, settings, next]) if (r.error) throw r.error;
   return {
@@ -43,6 +48,9 @@ async function load() {
     accounts: accounts.data, status: status.data, sessions: sessions.data,
     devices: devices.data, samples: samples.data, settings: settings.data,
     next: next.data?.[0] || null,
+    // Insights and dismissals are optional: their failure must not hide the tables.
+    insights: insights.error ? null : insights.data || null,
+    dismissals: dismissals.error ? [] : dismissals.data || [],
   };
 }
 
@@ -88,14 +96,51 @@ function enrich(d) {
       || (st.reported_at ? new Date(st.reported_at).getTime() : 0);
     const dev = devicesBy.get(a.current_device_id);
     const fc = forecast(samplesBy.get(a.id), 'seven_day_pct', st.seven_day_resets_at, d.now);
-    return { a, st, state, top: live[0], extra: live.length - 1, lastSeen, dev, fc };
+    return { a, st, state, live, top: live[0], extra: live.length - 1, lastSeen, dev, fc };
   });
 }
 
 const COLS = ['Account', 'State', 'Device / user', 'Project', 'Session', 'Weekly', '5-hour', 'Forecast', 'Now', 'Last seen'];
 
-function row(r, now) {
+function sessionsRow(r, d, id) {
+  const idleHours = d.settings?.idle_alert_hours;
+  const devicesBy = new Map(d.devices.map((x) => [x.id, x.name]));
+  const cols = ['Title', 'Project', 'PC', 'Windows user', 'Started', 'State'];
+  const list = h('table', { class: 'sublist' },
+    h('thead', null, h('tr', null, cols.map((c) => h('th', { scope: 'col' }, c)))),
+    h('tbody', null, r.live.map((s) => {
+      const st = liveState([s], d.now, idleHours);
+      return h('tr', null,
+        h('td', { 'data-label': cols[0], class: 'title' }, s.title || '-'),
+        h('td', { 'data-label': cols[1] }, s.project || '-'),
+        h('td', { 'data-label': cols[2] }, devicesBy.get(s.device_id) || s.computer || '-'),
+        h('td', { 'data-label': cols[3] }, s.win_user || '-'),
+        h('td', { 'data-label': cols[4] }, s.started_at ? ago(s.started_at, d.now) : '-'),
+        h('td', { 'data-label': cols[5] }, h('span', { class: `badge ${st}` }, st)));
+    })));
+  return h('tr', { class: 'subrow', id, hidden: !expanded.has(r.a.id) },
+    h('td', { colspan: COLS.length }, list));
+}
+
+function row(r, d) {
+  const now = d.now;
   const { a, st, top: s } = r;
+  const subId = `sessions-${a.id}`;
+  let sub = null;
+  let more = null;
+  if (r.extra > 0) {
+    sub = sessionsRow(r, d, subId);
+    more = h('button', {
+      type: 'button', class: 'link more', 'aria-controls': subId,
+      'aria-expanded': expanded.has(a.id) ? 'true' : 'false',
+      onclick: () => {
+        const open = !expanded.has(a.id);
+        if (open) expanded.add(a.id); else expanded.delete(a.id);
+        more.setAttribute('aria-expanded', String(open));
+        sub.hidden = !open;
+      },
+    }, `+${r.extra} more session${r.extra > 1 ? 's' : ''}`);
+  }
   const device = [r.dev?.name || s?.computer, s?.win_user].filter(Boolean).join(' · ');
   const cells = [
     h('td', { 'data-label': COLS[0] },
@@ -105,7 +150,7 @@ function row(r, now) {
     h('td', { 'data-label': COLS[2] }, device || '-'),
     h('td', { 'data-label': COLS[3] }, s?.project || a.current_project || '-'),
     h('td', { 'data-label': COLS[4], class: 'title' }, s?.title || '-',
-      r.extra > 0 ? h('small', null, `+${r.extra} more session${r.extra > 1 ? 's' : ''}`) : null),
+      more ? h('small', null, more) : null),
     h('td', { 'data-label': COLS[5] }, bar(st.seven_day_pct, st.seven_day_resets_at, st.reported_at, now)),
     h('td', { 'data-label': COLS[6] }, bar(st.five_hour_pct, st.five_hour_resets_at, st.reported_at, now)),
     h('td', { 'data-label': COLS[7] }, forecastText(r.fc)),
@@ -113,16 +158,16 @@ function row(r, now) {
       h('small', null, ago(a.state_since, now))),
     h('td', { 'data-label': COLS[9] }, r.lastSeen ? ago(r.lastSeen, now) : 'never'),
   ];
-  return h('tr', null, ...cells);
+  return sub ? [h('tr', null, ...cells), sub] : h('tr', null, ...cells);
 }
 
-function table(title, rows, now) {
+function table(title, rows, d) {
   return h('section', null,
     h('h2', null, title, h('span', { class: 'count' }, rows.length)),
     rows.length === 0 ? h('p', { class: 'muted' }, 'No accounts.') :
       h('table', null,
         h('thead', null, h('tr', null, COLS.map((c) => h('th', { scope: 'col' }, c)))),
-        h('tbody', null, rows.map((r) => row(r, now)))));
+        h('tbody', null, rows.flatMap((r) => row(r, d)))));
 }
 
 function nextBackupCard(d, rows) {
@@ -138,36 +183,61 @@ function nextBackupCard(d, rows) {
       : h('p', { class: 'muted' }, `No main account forecast to hit its limit within ${ETA_ALERT_HOURS} h.`));
 }
 
-function warnings(d) {
+function warnings(d, onDismiss) {
   const out = [];
+  const add = (v, kind, fingerprint, text) => out.push({ deviceId: v.id, kind, fingerprint: fingerprint ?? '', text });
   const min = d.settings?.min_reporter_version;
   const quietDays = d.settings?.quiet_device_days ?? 7;
   for (const v of d.devices) {
     const name = v.name;
     if (v.warn_unidentified_at && d.now - new Date(v.warn_unidentified_at) < 86400000) {
-      out.push(`${name}: reported an unidentified Claude account (${ago(v.warn_unidentified_at, d.now)}). Check the reporter on that PC.`);
+      add(v, 'unidentified', v.warn_unidentified_at,
+        `${name}: reported an unidentified Claude account (${ago(v.warn_unidentified_at, d.now)}). Check the reporter on that PC.`);
     }
-    if (v.warn_no_limits) out.push(`${name}: no limit data is arriving. Check the status line setup.`);
+    // warn_no_limits_at stays set after the flag clears: the flag decides, the time fingerprints.
+    if (v.warn_no_limits) add(v, 'no_limits', v.warn_no_limits_at, `${name}: no limit data is arriving. Check the status line setup.`);
     if (min && v.reporter_version && semverLt(v.reporter_version, min)) {
-      out.push(`${name}: reporter ${v.reporter_version} is outdated (minimum ${min}). Reinstall it.`);
+      add(v, 'outdated', v.reporter_version, `${name}: reporter ${v.reporter_version} is outdated (minimum ${min}). Reinstall it.`);
     }
     if (v.last_seen_at && d.now - new Date(v.last_seen_at) > quietDays * 86400000) {
-      out.push(`${name}: quiet, last report ${ago(v.last_seen_at, d.now)}.`);
+      add(v, 'quiet', v.last_seen_at, `${name}: quiet, last report ${ago(v.last_seen_at, d.now)}.`);
     }
   }
-  return out.length
-    ? h('section', { class: 'banners' }, out.map((t) => h('div', { class: 'banner', role: 'status' }, t)))
+  const shown = visibleWarnings(out, d.dismissals);
+  return shown.length
+    ? h('section', { class: 'banners' }, shown.map((w) => banner(w, onDismiss)))
     : null;
 }
 
-function draw(main, d) {
+function banner(w, onDismiss) {
+  const err = h('small', { class: 'error', role: 'alert', hidden: true });
+  const btn = h('button', {
+    type: 'button', class: 'dismiss', 'aria-label': 'Dismiss', title: 'Dismiss',
+    onclick: async () => {
+      btn.disabled = true;
+      err.hidden = true;
+      const { error } = await db.rpc('dismiss_warning', { p_device: w.deviceId, p_kind: w.kind, p_fingerprint: w.fingerprint });
+      if (error) {
+        btn.disabled = false;
+        err.textContent = `Could not dismiss: ${error.message}`;
+        err.hidden = false;
+        return;
+      }
+      onDismiss();
+    },
+  }, '✕');
+  return h('div', { class: 'banner', role: 'status' }, h('span', null, w.text, err), btn);
+}
+
+function draw(main, d, onDismiss) {
   const rows = enrich(d);
   main.replaceChildren(...[
     h('h1', null, 'Overview', h('small', { class: 'muted stamp' }, `updated ${d.now.toLocaleTimeString('en-GB')}`)),
-    warnings(d),
+    warnings(d, onDismiss),
+    renderInsights(d.insights, rows, d.now),
     nextBackupCard(d, rows),
-    table('Main', rows.filter((r) => r.a.kind === 'main'), d.now),
-    table('Backups', rows.filter((r) => r.a.kind === 'backup'), d.now),
+    table('Main', rows.filter((r) => r.a.kind === 'main'), d),
+    table('Backups', rows.filter((r) => r.a.kind === 'backup'), d),
   ].filter(Boolean));
 }
 
@@ -198,7 +268,7 @@ export function renderOverview(main) {
     busy = true;
     try {
       const d = await load();
-      if (alive) { draw(main, d); loaded = true; errBanner = null; }
+      if (alive) { draw(main, d, refresh); loaded = true; errBanner = null; }
     } catch (e) {
       if (alive) showError(e);
     } finally {
