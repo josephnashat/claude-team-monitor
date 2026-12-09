@@ -2,7 +2,7 @@ begin;
 create extension if not exists pgtap;
 \ir support/helpers.inc
 
-select plan(22);
+select plan(26);
 
 select tests.make_admin() as admin_id \gset
 select tests.make_account('Main 1', 'Main1@Example.test', 'main') as acct \gset
@@ -43,6 +43,12 @@ select tests.as_anon();
 select is(notify(:'tokrev', jsonb_build_object('text', 'x')), 'bad_token', 'notify_revoked_token');
 
 select is(notify(:'tok', jsonb_build_object('text', '   ')), 'bad_payload', 'notify_blank_text');
+select is(notify(:'tok', jsonb_build_object('text', E' \n\t\r\n ')), 'bad_payload', 'notify_blank_text: newlines and tabs only');
+select is(notify(:'tok', jsonb_build_object('text', 'x', 'condition', E'\n\t ')), 'ok', 'notify_blank_condition_ws: ok');
+reset role;
+select ok((select condition is null from notifications where id = (select max(id) from notifications)),
+  'notify_blank_condition_ws: whitespace-only condition stored as null');
+select tests.as_anon();
 select is(notify(:'tok', jsonb_build_object('text', 5)), 'bad_payload', 'notify_text_not_string');
 select is(notify(:'tok', '[1,2]'::jsonb), 'bad_payload', 'notify_payload_not_object');
 
@@ -77,6 +83,9 @@ select tests.as_user(:'admin_id', 'aal1');
 select throws_ok($$select dismiss_notification(1)$$, '42501', null, 'dismiss_notification_admin_only: aal1 refused');
 select tests.as_anon();
 select throws_ok($$select dismiss_notification(1)$$, '42501', null, 'dismiss_notification_admin_only: anon refused');
+reset role;
+select is((select roles::text from pg_policies where tablename = 'notifications' and policyname = 'notifications_admin_select'),
+  '{authenticated}', 'notifications_policy_authenticated_only: policy is for authenticated');
 
 select * from finish();
 rollback;

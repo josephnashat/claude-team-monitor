@@ -13,7 +13,7 @@ create index notifications_created_idx on public.notifications (created_at desc)
 create index notifications_device_created_idx on public.notifications (device_id, created_at);
 
 alter table public.notifications enable row level security;
-create policy notifications_admin_select on public.notifications for select using (is_admin());
+create policy notifications_admin_select on public.notifications for select to authenticated using (is_admin());
 
 create or replace function public.notify(p_token text, p_payload jsonb) returns text
 language plpgsql security definer set search_path = public, extensions as $$  -- extensions: citext operators
@@ -39,11 +39,12 @@ begin
      and jsonb_typeof(p_payload->'account'->'email') not in ('string', 'null')
      and (p_payload->'account') ? 'email' then return 'bad_payload'; end if;
 
-  v_text := left(btrim(p_payload->>'text'), 500);
+  -- Blank checks trim spaces, tabs and line breaks.
+  v_text := left(btrim(p_payload->>'text', E' \t\r\n'), 500);
   if v_text = '' then return 'bad_payload'; end if;
-  v_cond := left(nullif(btrim(p_payload->>'condition'), ''), 200);
-  v_project := left(nullif(btrim(p_payload->>'project'), ''), 200);
-  v_email := nullif(btrim(p_payload->'account'->>'email'), '');
+  v_cond := left(nullif(btrim(p_payload->>'condition', E' \t\r\n'), ''), 200);
+  v_project := left(nullif(btrim(p_payload->>'project', E' \t\r\n'), ''), 200);
+  v_email := nullif(btrim(p_payload->'account'->>'email', E' \t\r\n'), '');
 
   -- Serialize concurrent calls from one device, then rate limit: 20 per rolling hour.
   perform 1 from devices where id = dev.id for update;
