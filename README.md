@@ -151,7 +151,7 @@ Use this to tell a running session what to do next, from the panel.
 
 1. Tick one or more sessions, press **Send prompt to selected (n)**, type the message (up to 2000 characters) and press **Send prompt**.
 2. The developer gets a Windows pop-up and a notice in the status line. 30 seconds later that session's Claude Code window is closed and reopened with your prompt.
-3. When Claude gives its first answer, it appears in the session table: "Prompt sent ... -> answered ...". Open it to read the prompt and the answer.
+3. When Claude gives its first answer, it appears in the session table: "Prompt sent ... → answered ...". Open it to read the prompt and the answer.
 
 Telegram only says 💬 answered, ⚠️ failed or ⌛ expired. It never contains the prompt or the answer.
 
