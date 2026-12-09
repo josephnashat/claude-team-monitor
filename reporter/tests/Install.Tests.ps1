@@ -413,6 +413,18 @@ Describe 'switch task' {
         (Update $e @('-ConfigDir', ('"' + $e.Cfg + '"'))).Code | Should -Be 0
         @(Task-Log $e).Count | Should -Be 2
     }
+    It 'a failing task registration warns, still makes the test call and exits 0' {
+        $e = New-Env
+        # A folder as the task log path makes Register-SwitchTask throw.
+        $bad = Join-Path $TestDrive ('tasklog-dir-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory $bad -Force | Out-Null
+        $r = Invoke-Installer 'install.ps1' $e.Home @('-SupabaseUrl', 'http://127.0.0.1:9', '-AnonKey', 'anon', '-DeviceToken', 'cam_tok', '-ConfigDir', ('"' + $e.Cfg + '"'), '-Silent') -Env @{ CLAUDE_MONITOR_SWITCH_TASK_LOG = $bad }
+        $r.Code | Should -Be 0
+        ($r.Out + $r.Err) | Should -Match 'Warning: could not create the switch task \(switching will not work on this PC\): \S'
+        ($r.Out + $r.Err) | Should -Match 'Test call failed'
+        ($r.Out + $r.Err) | Should -Not -Match 'Install failed'
+        (Read-Json $e.Settings).statusLine.refreshInterval | Should -Be 300
+    }
     It '-SkipSwitchTask copies the files but does not register' {
         $e = New-Env
         (Install $e @('-SkipSwitchTask')).Code | Should -Be 0
@@ -476,7 +488,12 @@ Describe 'Register-SwitchTask' {
         Should -Invoke Register-ScheduledTask -Times 1 -Exactly -ParameterFilter {
             $TaskName -eq 'ClaudeMonitor switch' -and $Force -and
             $Action.Execute -eq 'wscript.exe' -and $Action.Arguments -eq '"C:\h\switch-launch.vbs"' -and
-            @($Trigger).Count -eq 2 -and @($Trigger | Where-Object { $_.Repetition.Interval -eq 'PT1M' -and [string]::IsNullOrEmpty($_.Repetition.Duration) }).Count -eq 2 -and
+            @($Trigger).Count -eq 2 -and
+            # One repeating trigger (a time trigger repeating every minute, indefinitely): one run a minute.
+            @($Trigger | Where-Object { $_.Repetition.Interval }).Count -eq 1 -and
+            @($Trigger | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskTimeTrigger' -and $_.Repetition.Interval -eq 'PT1M' -and [string]::IsNullOrEmpty($_.Repetition.Duration) }).Count -eq 1 -and
+            # The logon trigger only ensures a run at logon.
+            @($Trigger | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' -and [string]::IsNullOrEmpty($_.Repetition.Interval) }).Count -eq 1 -and
             $Principal.LogonType -eq 'Interactive' -and
             $Settings.MultipleInstances -eq 'IgnoreNew' -and $Settings.DisallowStartIfOnBatteries -eq $false -and
             $Settings.StopIfGoingOnBatteries -eq $false -and $Settings.ExecutionTimeLimit -eq 'PT10M'
