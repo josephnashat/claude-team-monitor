@@ -33,7 +33,7 @@ insert into switch_requests (device_id, session_row, session_id, from_account, t
 
 select tests.as_anon();
 select next_switch(:'tok1') as ns \gset
-select is(:'ns'::jsonb->'requests', jsonb_build_array(jsonb_build_object('id', :r1, 'session_id', 'sess-1',
+select is(:'ns'::jsonb->'requests', jsonb_build_array(jsonb_build_object('id', :r1, 'kind', 'switch', 'session_id', 'sess-1',
     'mode', 'auto', 'email', 'a@example.test', 'label', 'Bk A', 'title', 'First')),
   'next_switch_picks_up: request with email, label and title');
 select is(:'ns'::jsonb->'logins_due', 'true'::jsonb, 'next_switch_logins_due: true without logins');
