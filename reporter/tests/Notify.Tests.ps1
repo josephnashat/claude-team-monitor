@@ -149,6 +149,14 @@ Describe 'notify.ps1' {
         $raw.Contains('?') | Should -BeFalse
         $r.Code | Should -Be 0
     }
+    It 'keeps the developer''s own line breaks in the message' {
+        $port = New-Port
+        $h = New-NotifyHome "http://127.0.0.1:$port"
+        $msg = "line one`nline two`r`nline three"
+        $r = Invoke-Notify $h -Message $msg -Reply '"ok"' -Port $port
+        $r.Req.Body.p_payload.text | Should -BeExactly $msg
+        $r.Code | Should -Be 0
+    }
     It 'never writes the message text to reporter.log' {
         $h = New-NotifyHome 'http://127.0.0.1:9'
         $r = Invoke-Notify $h -Message 'SECRET-MARKER-TEXT' -Condition 'COND-MARKER'
@@ -161,6 +169,26 @@ Describe 'notify.ps1' {
         $t | Should -Match 'notify'
         $t | Should -Not -Match 'SECRET-MARKER-TEXT'
         $t | Should -Not -Match 'COND-MARKER'
+    }
+    It 'refuses a message over 500 characters without sending' {
+        $h = New-NotifyHome 'http://127.0.0.1:9'
+        $r = Invoke-Notify $h -Message ('a' * 501)
+        $r.Out | Should -BeExactly ("Notification not sent: message too long (max 500 characters)" + [Environment]::NewLine)
+        $r.Code | Should -Be 1
+    }
+    It 'refuses a condition over 200 characters without sending' {
+        $h = New-NotifyHome 'http://127.0.0.1:9'
+        $r = Invoke-Notify $h -Message 'hello' -Condition ('c' * 201)
+        $r.Out | Should -BeExactly ("Notification not sent: condition too long (max 200 characters)" + [Environment]::NewLine)
+        $r.Code | Should -Be 1
+    }
+    It 'sends a message of exactly 500 characters (an emoji counts as one) and a 200-character condition' {
+        $port = New-Port
+        $h = New-NotifyHome "http://127.0.0.1:$port"
+        $msg = ('a' * 499) + [char]::ConvertFromUtf32(0x1F680)
+        $r = Invoke-Notify $h -Message $msg -Condition ('c' * 200) -Reply '"ok"' -Port $port
+        $r.Req.Body.p_payload.text | Should -BeExactly $msg
+        $r.Code | Should -Be 0
     }
     It 'reports a missing config.json without sending' {
         $h = New-NotifyHome
