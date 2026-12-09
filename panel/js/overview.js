@@ -2,6 +2,8 @@ import { db } from './db.js';
 import { h } from './dom.js';
 import { liveState, limitView, forecast, ago, semverLt, visibleWarnings } from './logic.js';
 import { renderInsights } from './insights.js';
+import { renderNotifications } from './notifications.js';
+import { dismissControl } from './dismiss.js';
 
 const LIVE_WINDOW_MS = 10 * 60000;
 const SAMPLE_WINDOW_MS = 6 * 3600000;
@@ -30,8 +32,9 @@ export function stopOverview() {
 async function load() {
   const now = Date.now();
   const since = new Date(now - LIVE_WINDOW_MS).toISOString();
+  const notesSince = new Date(now - 7 * 86400000).toISOString();
   const samplesSince = new Date(now - SAMPLE_WINDOW_MS).toISOString();
-  const [accounts, status, sessions, devices, samples, settings, next, insights, dismissals] = await withTimeout(Promise.all([
+  const [accounts, status, sessions, devices, samples, settings, next, insights, dismissals, notes] = await withTimeout(Promise.all([
     db.from('accounts').select('*').order('label'),
     db.from('account_status').select('*'),
     db.from('sessions').select('*').neq('state', 'ended').gte('last_seen_at', since),
@@ -41,6 +44,8 @@ async function load() {
     db.rpc('next_backup'),
     db.rpc('overview_insights'),
     db.from('warning_dismissals').select('*'),
+    db.from('notifications').select('*').is('dismissed_at', null).gte('created_at', notesSince)
+      .order('created_at', { ascending: false }).limit(20),
   ]), LOAD_TIMEOUT_MS);
   for (const r of [accounts, status, sessions, devices, samples, settings, next]) if (r.error) throw r.error;
   return {
@@ -51,6 +56,7 @@ async function load() {
     // Insights and dismissals are optional: their failure must not hide the tables.
     insights: insights.error ? null : insights.data || null,
     dismissals: dismissals.error ? [] : dismissals.data || [],
+    notifications: notes.error ? [] : notes.data || [],
   };
 }
 
@@ -210,22 +216,8 @@ function warnings(d, onDismiss) {
 }
 
 function banner(w, onDismiss) {
-  const err = h('small', { class: 'error', role: 'alert', hidden: true });
-  const btn = h('button', {
-    type: 'button', class: 'dismiss', 'aria-label': 'Dismiss', title: 'Dismiss',
-    onclick: async () => {
-      btn.disabled = true;
-      err.hidden = true;
-      const { error } = await db.rpc('dismiss_warning', { p_device: w.deviceId, p_kind: w.kind, p_fingerprint: w.fingerprint });
-      if (error) {
-        btn.disabled = false;
-        err.textContent = `Could not dismiss: ${error.message}`;
-        err.hidden = false;
-        return;
-      }
-      onDismiss();
-    },
-  }, '✕');
+  const { btn, err } = dismissControl('dismiss_warning',
+    { p_device: w.deviceId, p_kind: w.kind, p_fingerprint: w.fingerprint }, onDismiss);
   return h('div', { class: 'banner', role: 'status' }, h('span', null, w.text, err), btn);
 }
 
@@ -234,6 +226,7 @@ function draw(main, d, onDismiss) {
   main.replaceChildren(...[
     h('h1', null, 'Overview', h('small', { class: 'muted stamp' }, `updated ${d.now.toLocaleTimeString('en-GB')}`)),
     warnings(d, onDismiss),
+    renderNotifications(d.notifications, d.devices, d.accounts, d.now, onDismiss),
     renderInsights(d.insights, rows, d.now),
     nextBackupCard(d, rows),
     table('Main', rows.filter((r) => r.a.kind === 'main'), d),

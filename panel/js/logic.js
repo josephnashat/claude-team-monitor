@@ -201,3 +201,17 @@ export function deltaText(delta) {
   if (d < 0) return `▼${-d} vs last week`;
   return 'same as last week';
 }
+
+// Join notification rows to device and account names (unknown ids fall back to a placeholder).
+export function notificationItems(list, devices, accounts) {
+  const dev = new Map((devices || []).map((x) => [x.id, x.name]));
+  const acc = new Map((accounts || []).map((x) => [x.id, x.label]));
+  return (list || []).map((n) => ({
+    id: n.id,
+    createdAt: n.created_at,
+    who: `${dev.get(n.device_id) || 'unknown device'} · ${acc.get(n.account_id) || 'unknown account'}`,
+    project: n.project || '',
+    text: n.text == null ? '' : String(n.text),
+    condition: n.condition || '',
+  }));
+}

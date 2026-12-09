@@ -188,3 +188,11 @@ table.sublist tbody tr:last-child td { border-bottom: 0; }
   .stat-value { font-size: 1.35rem; }
   .subrow > td { padding: .4rem .5rem; }
 }
+
+/* Notifications */
+.notifications { margin-bottom: 1rem; display: grid; gap: .4rem; }
+.notifications h2 { margin-bottom: 0; }
+.banner.notice { border-left-color: var(--accent, var(--alert)); }
+.notice > span { display: grid; gap: .15rem; min-width: 0; }
+.note-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.notice small { overflow-wrap: anywhere; }

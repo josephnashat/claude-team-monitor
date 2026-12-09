@@ -1,7 +1,7 @@
 process.env.TZ = 'UTC';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText } from '../js/logic.js';
+import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems } from '../js/logic.js';
 
 const now = new Date('2026-12-08T12:00:00Z');
 const minAgo = (m) => new Date(now.getTime() - m * 60000).toISOString();
@@ -213,4 +213,16 @@ test('deltaText: up, down, same', () => {
   assert.equal(deltaText(2), '▲2 vs last week');
   assert.equal(deltaText(-3), '▼3 vs last week');
   assert.equal(deltaText(0), 'same as last week');
+});
+
+test('notificationItems: joins names, falls back for unknown ids and null fields', () => {
+  const out = notificationItems(
+    [{ id: 1, created_at: 'x', device_id: 'd1', account_id: 'a1', project: null, text: 'hi\nthere', condition: null },
+     { id: 2, created_at: 'y', device_id: 'gone', account_id: 'nope', project: 'p', text: null, condition: 'tests pass' }],
+    [{ id: 'd1', name: 'PC-1' }], [{ id: 'a1', label: 'Main A' }]);
+  assert.deepEqual(out[0], { id: 1, createdAt: 'x', who: 'PC-1 · Main A', project: '', text: 'hi\nthere', condition: '' });
+  assert.equal(out[1].who, 'unknown device · unknown account');
+  assert.equal(out[1].text, '');
+  assert.equal(out[1].condition, 'tests pass');
+  assert.deepEqual(notificationItems(null, [], []), []);
 });
