@@ -69,10 +69,21 @@ Describe 'Stop-SessionProcess' {
         $script:stopper = { param($ProcId) [void]$script:stops.Add($ProcId) }
     }
     It 'stops a live process with the same start time' {
-        $lookup = New-FakeLookup @{ 300 = @{ Name = 'claude.exe'; Parent = 1; Created = $script:t0 } }
-        Stop-SessionProcess -SessionId 's' -GetProcess $lookup -Stop $script:stopper -WaitSeconds 0 | Should -Be 'stopped'
+        $table = @{ 300 = @{ Name = 'claude.exe'; Parent = 1; Created = $script:t0 } }
+        $stops = $script:stops
+        $stopper = { param($ProcId) [void]$stops.Add($ProcId); $table.Remove([int]$ProcId) }.GetNewClosure()
+        Stop-SessionProcess -SessionId 's' -GetProcess (New-FakeLookup $table) -Stop $stopper -WaitSeconds 0 | Should -Be 'stopped'
         $script:stops.Count | Should -Be 1
         $script:stops[0] | Should -Be 300
+    }
+    It 'reports still_running when the process outlives the stop' {
+        $lookup = New-FakeLookup @{ 300 = @{ Name = 'claude.exe'; Parent = 1; Created = $script:t0 } }
+        Stop-SessionProcess -SessionId 's' -GetProcess $lookup -Stop $script:stopper -WaitSeconds 0 | Should -Be 'still_running'
+        $script:stops.Count | Should -Be 1
+    }
+    It 'reports still_running when the stop throws and the process lives on' {
+        $lookup = New-FakeLookup @{ 300 = @{ Name = 'claude.exe'; Parent = 1; Created = $script:t0 } }
+        Stop-SessionProcess -SessionId 's' -GetProcess $lookup -Stop { param($ProcId) throw 'access denied' } -WaitSeconds 0 | Should -Be 'still_running'
     }
     It 'never stops a reused PID with a different start time' {
         $lookup = New-FakeLookup @{ 300 = @{ Name = 'notepad.exe'; Parent = 1; Created = $script:t0.AddHours(5) } }

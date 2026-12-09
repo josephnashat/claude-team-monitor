@@ -152,7 +152,7 @@ function Find-Transcript {
         [Parameter(Mandatory)][string]$SessionId,
         [string[]]$Folders = (Get-KnownFolders)
     )
-    if ($SessionId -notmatch '^[0-9a-fA-F-]{36}$') { return $null }
+    if ($SessionId -cnotmatch '^[0-9a-fA-F-]{36}\z') { return $null }
     $best = $null
     foreach ($f in $Folders) {
         $projects = Join-Path $f 'projects'
@@ -302,7 +302,7 @@ function Copy-Transcript {
 }
 
 $script:ContinuePrompt = 'Continue where you left off.'
-$script:SessionIdPattern = '^[0-9a-fA-F-]{36}$'
+$script:SessionIdPattern = '^[0-9a-fA-F-]{36}\z'
 $script:NoticeMinutes = 10
 $script:NoticeWaitSeconds = 30
 $script:LoginReportMinutes = 60
@@ -344,17 +344,18 @@ function New-ResumeScript {
     # The fixed command the new window runs: go to the session's folder, select the account's
     # config folder (the default folder runs without CLAUDE_CONFIG_DIR) and resume the session.
     param([Parameter(Mandatory)][string]$Cwd, [Parameter(Mandatory)][string]$Folder, [Parameter(Mandatory)][string]$SessionId)
-    if ($SessionId -notmatch $script:SessionIdPattern) { throw 'bad session id' }
+    if ($SessionId -cnotmatch $script:SessionIdPattern) { throw 'bad session id' }
     $envPart = if (Test-DefaultConfigDir $Folder) { 'Remove-Item Env:\CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue' } else { '$env:CLAUDE_CONFIG_DIR=' + (ConvertTo-PsLiteral $Folder) }
     return ('Set-Location -LiteralPath {0}; {1}; claude --resume {2} {3}' -f (ConvertTo-PsLiteral $Cwd), $envPart, $SessionId, (ConvertTo-PsLiteral $script:ContinuePrompt))
 }
 
 function Start-ResumeWindow {
-    # Opens a visible PowerShell window running Script. Windows PowerShell 5.1 joins -ArgumentList
+    # Opens a visible PowerShell window running Script (process-scope Bypass, so an npm-installed
+    # claude.ps1 also runs under a Restricted policy). Windows PowerShell 5.1 joins -ArgumentList
     # with spaces and no quoting, so the script goes in one double-quoted argument (it holds no
     # double quotes: paths cannot, the session id is hex and the prompt is fixed).
     param([Parameter(Mandatory)][string]$Cwd, [Parameter(Mandatory)][string]$Script)
-    Start-Process powershell -WorkingDirectory $Cwd -ArgumentList '-NoExit', '-NoProfile', '-Command', ('"' + $Script + '"') | Out-Null
+    Start-Process powershell -WorkingDirectory $Cwd -ArgumentList '-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ('"' + $Script + '"') | Out-Null
 }
 
 function Show-SwitchToast {
@@ -378,12 +379,12 @@ function Send-SwitchResult {
     $answer = $null
     try { $answer = & $Call 'switch_result' @{ p_id = $Id; p_status = $Status; p_reason = $(if ($Reason) { $Reason } else { $null }) } }
     catch { $answer = 'error ' + $_.Exception.GetType().Name }
-    Write-ReporterLog ('switch {0}: {1}{2} -> {3}' -f $Id, $Status, $(if ($Reason) { " ($Reason)" } else { '' }), [string]$answer)
+    try { Write-ReporterLog ('switch {0}: {1}{2} -> {3}' -f $Id, $Status, $(if ($Reason) { " ($Reason)" } else { '' }), [string]$answer) } catch { }
 }
 
 function Invoke-Switch {
     # Moves one session to the request's account: checks, optional notice and wait, account folder
-    # refresh, transcript copy, stop of the old process, new window, result. Never throws.
+    # refresh, stop of the old process, transcript copy, new window, result. Never throws.
     param(
         [Parameter(Mandatory)]$Request,
         [scriptblock]$Call = { param($Rpc, $Body) Invoke-DeviceRpc -Rpc $Rpc -Body $Body },
@@ -396,14 +397,14 @@ function Invoke-Switch {
     )
     $id = [long]0
     if (-not [long]::TryParse([string](Get-Prop $Request @('id')), [ref]$id)) {
-        Write-ReporterLog 'switch: request without a valid id skipped'
+        try { Write-ReporterLog 'switch: request without a valid id skipped' } catch { }
         return
     }
     $sid = [string](Get-Prop $Request @('session_id'))
     $mode = [string](Get-Prop $Request @('mode'))
     $email = [string](Get-Prop $Request @('email'))
     $label = [string](Get-Prop $Request @('label'))
-    if ($sid -notmatch $script:SessionIdPattern -or $mode -notin 'auto', 'developer' -or -not $email.Trim() -or -not $label.Trim()) {
+    if ($sid -cnotmatch $script:SessionIdPattern -or $mode -notin 'auto', 'developer' -or -not $email.Trim() -or -not $label.Trim()) {
         Send-SwitchResult -Call $Call -Id $id -Status 'failed' -Reason 'bad_request'
         return
     }
@@ -423,17 +424,21 @@ function Invoke-Switch {
         if ($mode -eq 'developer' -or $needsSignIn) {
             $shownLabel = ConvertTo-DisplayText $label 40
             $title = ConvertTo-DisplayText (Get-Prop $Request @('title'))
+            if (-not $title) { $title = 'this session' }
             $notice = [string][char]0x26A0 + " Joe is moving this session to ${shownLabel}: sign in when the new window opens"
             try { Save-SessionNotice -SessionId $sid -Text $notice -Until $Now.AddMinutes($script:NoticeMinutes) -Folder $target.folder } catch { }
             try { & $Notify 'Claude monitor' ('Joe is moving "{0}" to {1}. Sign in when the new window opens.' -f $title, $shownLabel) } catch { }
             & $Sleep $script:NoticeWaitSeconds
         }
         Sync-AccountFolder -Source $source -Target $target.folder -Cwd $t.cwd
+        # Stop before copying: the old process may still be writing the transcript. If it will not
+        # stop, nothing is copied or launched (two live windows would diverge).
+        $stopped = try { & $Stop $sid } catch { 'still_running' }
+        if ([string]$stopped -eq 'still_running') { throw 'old process still running' }
         Copy-Transcript -Transcript $t -Target $target.folder
-        try { $null = & $Stop $sid } catch { }
         & $Launch $t.cwd (New-ResumeScript -Cwd $t.cwd -Folder $target.folder -SessionId $sid)
     } catch {
-        Write-ReporterLog ('switch {0}: {1}' -f $id, $_.Exception.GetType().Name)
+        try { Write-ReporterLog ('switch {0}: {1}' -f $id, $_.Exception.GetType().Name) } catch { }
         Send-SwitchResult -Call $Call -Id $id -Status 'failed' -Reason 'launch_error'
         return
     }
@@ -452,7 +457,7 @@ function Send-LoginReport {
     } catch { }
     $answer = $null
     try { $answer = & $Call 'report_logins' @{ p_logins = $logins } } catch { $answer = 'error ' + $_.Exception.GetType().Name }
-    Write-ReporterLog ('logins: {0} -> {1}' -f $logins.Count, [string]$answer)
+    try { Write-ReporterLog ('logins: {0} -> {1}' -f $logins.Count, [string]$answer) } catch { }
 }
 
 function Test-LoginReportDue {
@@ -493,7 +498,7 @@ function Invoke-SwitchPoll {
         foreach ($req in $requests) { Invoke-Switch -Request $req @pass }
         Send-LoginReport -Call $Call -Run $Run -Now $Now
     } catch {
-        Write-ReporterLog ('switch poll error: ' + $_.Exception.GetType().Name)
+        try { Write-ReporterLog ('switch poll error: ' + $_.Exception.GetType().Name) } catch { }
     }
 }
 

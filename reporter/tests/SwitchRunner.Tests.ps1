@@ -28,9 +28,10 @@ BeforeAll {
         $script:calls = New-Object Collections.Generic.List[object]
         $script:launches = New-Object Collections.Generic.List[object]
         $script:stopSaw = $null
+        $script:launchSaw = $null
         return @{
             Call   = { param($Rpc, $Body) $script:calls.Add(@{ rpc = $Rpc; body = $Body }); $script:events.Add("call:$Rpc"); 'ok' }
-            Launch = { param($Cwd, $Script) $script:launches.Add(@{ cwd = $Cwd; script = $Script }); $script:events.Add('launch') }
+            Launch = { param($Cwd, $Script) $script:launches.Add(@{ cwd = $Cwd; script = $Script }); $script:events.Add('launch'); $script:launchSaw = Get-ChildItem -LiteralPath $script:up -Recurse -File -Force | ForEach-Object { $_.FullName } }
             Notify = { param($Title, $Body) $script:events.Add("notify:$Title|$Body") }
             Sleep  = { param($Seconds) $script:events.Add("sleep:$Seconds") }
             Stop   = { param($SessionId) $script:events.Add("stop:$SessionId"); $script:stopSaw = Get-ChildItem -LiteralPath $script:up -Recurse -File -Force | ForEach-Object { $_.FullName }; 'stopped' }
@@ -98,13 +99,14 @@ BeforeEach {
 }
 
 Describe 'Invoke-Switch' {
-    It 'auto to a signed-in account: sync, copy, stop, launch, then started; no toast or sleep' {
+    It 'auto to a signed-in account: sync, stop, copy, launch, then started; no toast or sleep' {
         New-Item -ItemType Directory -Path $script:acctDir -Force | Out-Null
         Invoke-TestSwitch (New-Request) @{ (Key $script:acctDir) = $script:target }
         $script:events.ToArray() | Should -Be @("stop:$($script:sid)", 'launch', 'call:switch_result')
-        # Sync and copy were done before the stop.
+        # Sync before the stop; the transcript is copied after it (the old process may still write).
         $script:stopSaw | Should -Contain (Join-Path $script:acctDir 'settings.json')
-        $script:stopSaw | Should -Contain (Join-Path $script:acctDir "projects\D--proj\$($script:sid).jsonl")
+        $script:stopSaw | Should -Not -Contain (Join-Path $script:acctDir "projects\D--proj\$($script:sid).jsonl")
+        $script:launchSaw | Should -Contain (Join-Path $script:acctDir "projects\D--proj\$($script:sid).jsonl")
         $r = @(Get-Result)
         $r.Count | Should -Be 1
         $r[0].body.p_id | Should -Be 42
@@ -157,12 +159,43 @@ Describe 'Invoke-Switch' {
         (Get-Result).body.p_status | Should -Be 'failed'
         (Get-Result).body.p_reason | Should -Be 'bad_request'
     }
-    It 'rejects an unknown mode or an empty email' {
+    It 'rejects an unknown mode: bad_request, nothing launched' {
         Invoke-TestSwitch (New-Request -Mode 'shell') @{}
         (Get-Result).body.p_reason | Should -Be 'bad_request'
+        $script:events.ToArray() | Should -Be @('call:switch_result')
+    }
+    It 'rejects an empty email: bad_request, nothing launched' {
         Invoke-TestSwitch (New-Request -Email '') @{}
         (Get-Result).body.p_reason | Should -Be 'bad_request'
+        $script:events.ToArray() | Should -Be @('call:switch_result')
+    }
+    It 'rejects a session id with a trailing newline' {
+        Invoke-TestSwitch (New-Request -SessionId ($script:sid + "`n")) @{}
+        (Get-Result).body.p_reason | Should -Be 'bad_request'
+        $script:events.ToArray() | Should -Be @('call:switch_result')
+        Find-Transcript -SessionId ($script:sid + "`n") | Should -BeNullOrEmpty
+    }
+    It 'fails with launch_error and neither copies nor launches when the old process will not stop' {
+        New-Item -ItemType Directory -Path $script:acctDir -Force | Out-Null
+        $f = New-Fakes
+        Invoke-Switch -Request (New-Request) -Call $f.Call -Launch $f.Launch -Notify $f.Notify -Sleep $f.Sleep -Stop { param($SessionId) 'still_running' } -Run (New-FakeRun @{ (Key $script:acctDir) = $script:target }) -Now $script:now
+        (Get-Result).body.p_status | Should -Be 'failed'
+        (Get-Result).body.p_reason | Should -Be 'launch_error'
         $script:launches.Count | Should -Be 0
+        Test-Path -LiteralPath (Join-Path $script:acctDir "projects\D--proj\$($script:sid).jsonl") | Should -BeFalse
+    }
+    It 'names the session "this session" in the toast when it has no title' {
+        $r = New-Request
+        $r.title = $null
+        Invoke-TestSwitch $r @{}
+        $script:events[0] | Should -Be 'notify:Claude monitor|Joe is moving "this session" to aiagent7. Sign in when the new window opens.'
+    }
+    It 'survives a failing log write' {
+        Mock Write-ReporterLog -ModuleName Switch { throw 'disk full' }
+        { Invoke-TestSwitch (New-Request) @{} } | Should -Not -Throw
+        { Invoke-TestSwitch (New-Request -SessionId 'x') @{} } | Should -Not -Throw
+        $f = New-Fakes
+        { Invoke-Switch -Request (New-Request) -Call $f.Call -Launch { param($Cwd, $Script) throw 'x' } -Notify $f.Notify -Sleep $f.Sleep -Stop $f.Stop -Run (New-FakeRun @{}) -Now $script:now } | Should -Not -Throw
     }
     It 'keeps a label like ..\..\x inside the accounts folder' {
         Invoke-TestSwitch (New-Request -Label '..\..\x') @{}
@@ -215,7 +248,7 @@ Describe 'Start-ResumeWindow' {
         & (Get-Module Switch) { Start-ResumeWindow -Cwd 'C:\a b' -Script "Set-Location -LiteralPath 'C:\a b'; claude" }
         Should -Invoke Start-Process -ModuleName Switch -Times 1 -Exactly -ParameterFilter {
             $FilePath -eq 'powershell' -and $WorkingDirectory -eq 'C:\a b' -and
-            (($ArgumentList -join '|') -eq ('-NoExit|-NoProfile|-Command|"Set-Location -LiteralPath ''C:\a b''; claude"'))
+            (($ArgumentList -join '|') -eq ('-NoExit|-NoProfile|-ExecutionPolicy|Bypass|-Command|"Set-Location -LiteralPath ''C:\a b''; claude"'))
         }
     }
 }

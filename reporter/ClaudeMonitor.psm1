@@ -312,7 +312,8 @@ function Get-SessionProcess {
 
 function Stop-SessionProcess {
     # Stops the session's Claude Code process, but only if the PID still belongs to the process that
-    # was recorded (same creation time): a reused PID is never touched. Returns 'stopped'|'not_running'.
+    # was recorded (same creation time): a reused PID is never touched.
+    # Returns 'stopped' | 'not_running' | 'still_running' (the stop failed or it outlived the wait).
     param(
         [Parameter(Mandatory)][string]$SessionId,
         [scriptblock]$GetProcess = { param($ProcId) Get-ProcessInfo -ProcId $ProcId },
@@ -336,6 +337,7 @@ function Stop-SessionProcess {
     try { & $Stop $saved.pid } catch { }
     $deadline = (Get-Date).AddSeconds($WaitSeconds)
     while ((Get-Date) -lt $deadline -and (& $isSame)) { Start-Sleep -Milliseconds 200 }
+    if (& $isSame) { return 'still_running' }
     return 'stopped'
 }
 
