@@ -2,7 +2,7 @@ begin;
 create extension if not exists pgtap;
 \ir support/helpers.inc
 
-select plan(65);
+select plan(74);
 
 select tests.make_admin() as admin_id \gset
 select tests.make_account('Main S', 'src@example.test', 'main') as acc_s \gset
@@ -80,7 +80,7 @@ reset role;
 select is((select string_agg(a.label || ':' || l.signed_in || ':' || coalesce(to_char(l.ends_at at time zone 'UTC', 'YYYY-MM-DD'), '-'), '|' order by a.label)
              from device_logins l join accounts a on a.id = l.account_id where l.device_id = :'dev1'),
   'Bk A:true:2099-01-01|Bk B:false:-', 'report_logins_replaces: rows stored');
-update device_logins set reported_at = now() - interval '61 minutes' where device_id = :'dev1';
+update devices set logins_reported_at = now() - interval '61 minutes' where id = :'dev1';
 select tests.as_anon();
 select is(next_switch(:'tok1')->'logins_due', 'true'::jsonb, 'next_switch_logins_due: true when last report is over an hour old');
 select is(report_logins(:'tok1', jsonb_build_array(
@@ -98,6 +98,21 @@ select is(report_logins(:'tok2', jsonb_build_array(
 reset role;
 select is((select string_agg(a.label, '|') from device_logins l join accounts a on a.id = l.account_id where l.device_id = :'dev2'),
   'Bk C', 'report_logins_ignores_unknown: unknown email ignored, case-insensitive match kept');
+
+-- logins_due follows the last successful report, even one that stored no rows.
+select tests.as_anon();
+select is(next_switch(:'tok3')->'logins_due', 'true'::jsonb, 'logins_due_empty_report: true before any report');
+select is(report_logins(:'tok3', '[]'::jsonb), 'ok', 'logins_due_empty_report: empty list ok');
+select is(next_switch(:'tok3')->'logins_due', 'false'::jsonb, 'logins_due_empty_report: false after an empty list');
+reset role;
+update devices set logins_reported_at = null where name = 'pc-3';
+select tests.as_anon();
+select is(report_logins(:'tok3', '[{"email":"ghost@example.test","signed_in":true,"ends_at":null}]'::jsonb), 'ok',
+  'logins_due_unknown_only: ok');
+select is(next_switch(:'tok3')->'logins_due', 'false'::jsonb, 'logins_due_unknown_only: false after unknown emails only');
+reset role;
+select is((select count(*)::int from device_logins l join devices d on d.id = l.device_id where d.name = 'pc-3'), 0,
+  'logins_due_unknown_only: no rows stored');
 
 select tests.as_anon();
 select is(report_logins('cam_nope', '[]'::jsonb), 'bad_token', 'report_logins_bad_token');
@@ -182,6 +197,15 @@ reset role;
 select is((select status from switch_requests where id = :r3), 'wrong_account', 'wrong_account_on_report: status wrong_account');
 select is((select message from alerts where key = 'switch:' || :r3 || ':wrong_account'),
   E'⚠️ pc-1: "proj3" signed in to Bk B instead of Bk A', 'wrong_account_on_report: alert text');
+
+-- Ruled race: the report completes a picked_up request before the PC says started.
+insert into switch_requests (device_id, session_id, from_account, to_account, mode, status, picked_up_at)
+  values (:'dev1', 'sess-race', :'acc_s', :'acc_a', 'auto', 'picked_up', now()) returning id as r10 \gset
+select tests.as_anon();
+select is(report(:'tok1', tests.rep('a@example.test', 'sess-race')), 'ok', 'race_done_before_started: report ok');
+select is(switch_result(:'tok1', :r10, 'started', null), 'not_found', 'race_done_before_started: late started not_found');
+reset role;
+select is((select status from switch_requests where id = :r10), 'done', 'race_done_before_started: status stays done');
 
 -- ---------------------------------------------------------------------------
 -- Expiry

@@ -5,7 +5,8 @@ alter table public.devices
   add column poll_window_start timestamptz,
   add column poll_count int not null default 0,
   add column rpc_window_start timestamptz,
-  add column rpc_count int not null default 0;
+  add column rpc_count int not null default 0,
+  add column logins_reported_at timestamptz;  -- last successful report_logins, even one that stored no rows
 
 -- Queues the Telegram alert for a request's current status (key switch:<id>:<status>).
 -- p_other: label of the account the session actually reported under (wrong_account only).
@@ -76,8 +77,7 @@ begin
 
   return jsonb_build_object(
     'requests', v_requests,
-    'logins_due', not exists (select 1 from device_logins
-                               where device_id = dev.id and reported_at > now() - interval '60 minutes'));
+    'logins_due', dev.logins_reported_at is null or dev.logins_reported_at < now() - interval '60 minutes');
 end $$;
 
 -- Shared limit for switch_result and report_logins: 60 per rolling hour per device.
@@ -161,6 +161,7 @@ begin
     from jsonb_array_elements(p_logins) with ordinality as t(x, n)
     join accounts a on a.email = (x->>'email')::citext
    order by a.id, n desc;
+  update devices set logins_reported_at = now() where id = dev.id;
   return 'ok';
 end $$;
 
