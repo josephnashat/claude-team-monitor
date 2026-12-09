@@ -139,13 +139,13 @@ Telegram tells you what happens: 🔁 switching, 🔑 waiting for a sign-in, ✅
 **Remove an account login from a PC.** Uninstalling never deletes these folders. To remove one, run in PowerShell:
 
 ```
-$env:CLAUDE_CONFIG_DIR="$env:USERPROFILE\.claude-accounts\<label>"; claude auth logout
+$env:CLAUDE_CONFIG_DIR="$env:USERPROFILE\.claude-accounts\<label>"; claude auth logout; Remove-Item Env:CLAUDE_CONFIG_DIR
 ```
 
-then delete the folder `%USERPROFILE%\.claude-accounts\<label>`.
+The last part clears the setting again, so Claude Code in that PowerShell window uses your normal login afterwards. Then delete the folder `%USERPROFILE%\.claude-accounts\<label>`.
 
 **Limits:**
-- The old window or tab stays open. The developer should close it, or the two copies drift apart.
+- The stuck window's Claude Code is closed. If it ran in a Windows Terminal tab, the tab stays open with a plain prompt and can be closed.
 - If Claude asks to approve something, the new window waits for a person.
 - Logins end after a while; then that account needs a sign-in again on that PC.
 - Moving work between seats to keep going past limits is a grey area under Anthropic's terms. Use it knowing that.
