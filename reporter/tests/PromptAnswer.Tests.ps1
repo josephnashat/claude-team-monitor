@@ -101,6 +101,10 @@ AfterAll {
 }
 
 Describe 'Get-LastAssistantText' {
+    BeforeAll {
+        # A non-assistant line of about $Bytes bytes (stands in for tool output, attachments, ...).
+        function script:Pad([int]$Bytes) { '{"type":"system","subtype":"pad","content":"' + ('p' * $Bytes) + '","sessionId":"s1"}' }
+    }
     It 'returns the text parts of the last assistant message, without thinking or tool use' {
         $t = New-AnsweredTranscript
         Get-LastAssistantText -TranscriptPath $t -Since $script:opened | Should -BeExactly "FINAL-PART-1`n`nFINAL-PART-2"
@@ -132,32 +136,75 @@ Describe 'Get-LastAssistantText' {
         Get-LastAssistantText -TranscriptPath (Join-Path $TestDrive 'none.jsonl') -Since $script:opened | Should -BeExactly ''
         Get-LastAssistantText -TranscriptPath '' -Since $script:opened | Should -BeExactly ''
     }
+    It 'finds the answer in a long transcript, also when more than the first 1 MB follows it' {
+        $before = @(1..120 | ForEach-Object { Pad 10000 })   # ~1.2 MB of older history
+        $t = Write-Transcript ($before + @(
+            (New-Line 'assistant' -1 'msg_old' (Text 'OLD-ANSWER')),
+            (New-Line 'user' 1 $null 'NEW-QUESTION'),
+            (New-Line 'assistant' 2 'msg_a' (Text 'FAR-ANSWER'))
+        ))
+        Get-LastAssistantText -TranscriptPath $t -Since $script:opened | Should -BeExactly 'FAR-ANSWER'
+        $after = @(1..150 | ForEach-Object { Pad 10000 })    # ~1.5 MB written after the answer
+        $t2 = Write-Transcript ($before + @(
+            (New-Line 'user' 1 $null 'NEW-QUESTION'),
+            (New-Line 'assistant' 2 'msg_a' (Text 'FAR-ANSWER'))
+        ) + $after)
+        Get-LastAssistantText -TranscriptPath $t2 -Since $script:opened | Should -BeExactly 'FAR-ANSWER'
+    }
+    It 'reads a message that straddles the window start completely' {
+        $t = Write-Transcript @(
+            (New-Line 'assistant' 2 'msg_a' (Text 'EARLIER-TEXT')),
+            (New-Line 'user' 3 $null @([ordered]@{ type = 'tool_result'; tool_use_id = 'toolu_1'; content = 'TOOL-OUTPUT' })),
+            (New-Line 'assistant' 4 'msg_b' (Text 'PART-1')),
+            (Pad 6000),
+            (New-Line 'assistant' 4 'msg_b' (Text 'PART-2'))
+        )
+        Get-LastAssistantText -TranscriptPath $t -Since $script:opened -WindowBytes 1024 | Should -BeExactly "PART-1`n`nPART-2"
+    }
 }
 
 Describe 'Send-OutboxPayload' {
-    BeforeAll { $script:cfg = [pscustomobject]@{ supabase_url = 'https://x.example'; anon_key = 'k'; device_token = 't' } }
-    It 'routes a prompt answer to prompt_answer' {
+    BeforeAll {
+        $script:cfg = [pscustomobject]@{ supabase_url = 'https://x.example'; anon_key = 'k'; device_token = 't' }
+        $script:record = { param($Config, $Rpc, $Body) $script:calls += , @($Rpc, $Body); 'ok' }
+        function script:New-AnswerItem([long]$Id, [string]$Transcript, $Since) {
+            @{ rpc = 'prompt_answer'; id = $Id; transcript_path = $Transcript; since = $Since } | ConvertTo-Json -Compress | ConvertFrom-Json
+        }
+    }
+    It 'extracts the answer from the transcript and routes it to prompt_answer' {
         $script:calls = @()
-        $payload = '{"rpc":"prompt_answer","id":42,"answer":"THE-ANSWER"}' | ConvertFrom-Json
-        $r = Send-OutboxPayload -Config $script:cfg -Payload $payload -Call { param($Config, $Rpc, $Body) $script:calls += , @($Rpc, $Body); 'ok' }
-        $r | Should -Be 'ok'
+        $item = New-AnswerItem 42 (New-AnsweredTranscript) $script:opened.ToString('o')
+        Send-OutboxPayload -Config $script:cfg -Payload $item -Call $script:record | Should -Be 'ok'
         $script:calls.Count | Should -Be 1
         $script:calls[0][0] | Should -Be 'prompt_answer'
         $script:calls[0][1].p_id | Should -Be 42
-        $script:calls[0][1].p_answer | Should -BeExactly 'THE-ANSWER'
-        $script:calls[0][1].Keys | Should -Not -Contain 'p_payload'
+        $script:calls[0][1].p_answer | Should -BeExactly "FINAL-PART-1`n`nFINAL-PART-2"
+        @($script:calls[0][1].Keys | Sort-Object) | Should -Be @('p_answer', 'p_id')
+    }
+    It 'sends an empty answer for a tool-use-only turn' {
+        $script:calls = @()
+        $t = Write-Transcript @((New-Line 'user' 1 $null 'NEW-QUESTION'), (New-Line 'assistant' 2 'msg_a' (ToolUse)))
+        Send-OutboxPayload -Config $script:cfg -Payload (New-AnswerItem 43 $t $script:opened.ToString('o')) -Call $script:record | Out-Null
+        $script:calls[0][1].p_answer | Should -BeExactly ''
+    }
+    It 'sends an empty answer when the opening time is missing or unreadable' {
+        foreach ($since in $null, 'not a time') {
+            $script:calls = @()
+            Send-OutboxPayload -Config $script:cfg -Payload (New-AnswerItem 44 (New-AnsweredTranscript) $since) -Call $script:record | Out-Null
+            $script:calls[0][1].p_answer | Should -BeExactly ''
+        }
     }
     It 'sends everything else to report unchanged' {
         $script:calls = @()
         $payload = '{"v":"1.2.0","event":"stop"}' | ConvertFrom-Json
-        Send-OutboxPayload -Config $script:cfg -Payload $payload -Call { param($Config, $Rpc, $Body) $script:calls += , @($Rpc, $Body); 'ok' } | Out-Null
+        Send-OutboxPayload -Config $script:cfg -Payload $payload -Call $script:record | Out-Null
         $script:calls[0][0] | Should -Be 'report'
         $script:calls[0][1].p_payload.event | Should -Be 'stop'
     }
     It 'posts to the RPC by name with the device token' {
         Mock Invoke-RestMethod -ModuleName ClaudeMonitor { $script:uri = $Uri; $script:body = [Text.Encoding]::UTF8.GetString($Body); 'ok' }
-        $payload = '{"rpc":"prompt_answer","id":7,"answer":"A"}' | ConvertFrom-Json
-        Send-OutboxPayload -Config $script:cfg -Payload $payload | Should -Be 'ok'
+        $t = Write-Transcript @((New-Line 'assistant' 2 'msg_a' (Text 'A')))
+        Send-OutboxPayload -Config $script:cfg -Payload (New-AnswerItem 7 $t $script:opened.ToString('o')) | Should -Be 'ok'
         $script:uri | Should -Be 'https://x.example/rest/v1/rpc/prompt_answer'
         $b = $script:body | ConvertFrom-Json
         $b.p_token | Should -Be 't'
@@ -167,7 +214,7 @@ Describe 'Send-OutboxPayload' {
 }
 
 Describe 'hook.ps1 stop with a prompt request' {
-    It 'queues the answer once with the request id and clears the marker' {
+    It 'queues the request id, transcript path and opening time once and clears the marker' {
         $h = New-TestHome
         Save-SessionPrompt -SessionId 's1' -RequestId 42 -OpenedAt $script:opened
         $t = New-AnsweredTranscript
@@ -179,7 +226,9 @@ Describe 'hook.ps1 stop with a prompt request' {
         $answers.Count | Should -Be 1
         $answers[0].rpc | Should -Be 'prompt_answer'
         $answers[0].id | Should -Be 42
-        $answers[0].answer | Should -BeExactly "FINAL-PART-1`n`nFINAL-PART-2"
+        $answers[0].transcript_path | Should -Be $t
+        ([datetime]::Parse($answers[0].since, $null, [Globalization.DateTimeStyles]::RoundtripKind)).ToUniversalTime() | Should -Be $script:opened
+        $answers[0].PSObject.Properties.Name | Should -Not -Contain 'answer'
         @($items | Where-Object { $_.PSObject.Properties['event'] -and $_.event -eq 'stop' }).Count | Should -Be 1
         $st = Get-Content (Join-Path $h 'state\s1.json') -Raw | ConvertFrom-Json
         $st.PSObject.Properties.Name | Should -Not -Contain 'prompt_request_id'
@@ -192,6 +241,25 @@ Describe 'hook.ps1 stop with a prompt request' {
         $items.Count | Should -Be 1
         $items[0].event | Should -Be 'stop'
     }
+    It 'does not read the transcript: a missing file still queues the item' {
+        $h = New-TestHome
+        Save-SessionPrompt -SessionId 's1' -RequestId 45 -OpenedAt $script:opened
+        $missing = Join-Path $TestDrive 'not-there.jsonl'
+        Invoke-Stop $missing | Out-Null
+        $a = @(Get-Outbox $h | Where-Object { $_.PSObject.Properties['rpc'] })
+        $a.Count | Should -Be 1
+        $a[0].id | Should -Be 45
+        $a[0].transcript_path | Should -Be $missing
+    }
+    It 'queues no opening time when the state has none' {
+        $h = New-TestHome
+        New-Item -ItemType Directory (Join-Path $h 'state') -Force | Out-Null
+        '{"prompt_request_id":46}' | Set-Content (Join-Path $h 'state\s1.json') -Encoding UTF8
+        Invoke-Stop (New-AnsweredTranscript) | Out-Null
+        $a = @(Get-Outbox $h | Where-Object { $_.PSObject.Properties['rpc'] })
+        $a.Count | Should -Be 1
+        $a[0].since | Should -BeNullOrEmpty
+    }
     It 'queues only the normal report without a marker' {
         $h = New-TestHome
         Invoke-Stop (New-AnsweredTranscript) | Out-Null
@@ -200,17 +268,7 @@ Describe 'hook.ps1 stop with a prompt request' {
         $items[0].event | Should -Be 'stop'
         $items[0].PSObject.Properties.Name | Should -Not -Contain 'rpc'
     }
-    It 'sends an empty answer for a tool-use-only turn' {
-        $h = New-TestHome
-        Save-SessionPrompt -SessionId 's1' -RequestId 43 -OpenedAt $script:opened
-        $t = Write-Transcript @((New-Line 'user' 1 $null 'NEW-QUESTION'), (New-Line 'assistant' 2 'msg_a' (ToolUse)))
-        Invoke-Stop $t | Out-Null
-        $a = @(Get-Outbox $h | Where-Object { $_.PSObject.Properties['rpc'] })
-        $a.Count | Should -Be 1
-        $a[0].id | Should -Be 43
-        $a[0].answer | Should -BeExactly ''
-    }
-    It 'keeps the answer and prompt out of the log, also when sending fails' {
+    It 'send.ps1 extracts and sends; the answer and prompt stay out of the log, also when sending fails' {
         $h = New-TestHome
         Save-SessionPrompt -SessionId 's1' -RequestId 44 -OpenedAt $script:opened
         $t = Write-Transcript @(

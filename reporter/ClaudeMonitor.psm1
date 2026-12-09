@@ -566,8 +566,10 @@ function Invoke-ReportCall {
 }
 
 function Send-OutboxPayload {
-    # Sends one queued outbox item: a prompt answer ({ rpc: 'prompt_answer', id, answer }) goes to
-    # prompt_answer(), everything else to report(). -Call takes ($Config, $Rpc, $Body).
+    # Sends one queued outbox item. A prompt answer ({ rpc: 'prompt_answer', id, transcript_path,
+    # since }) is extracted from the transcript here, in the detached sender, and goes to
+    # prompt_answer(); without a readable since the answer is '' (the server shows
+    # "(no text answer)"). Everything else goes to report(). -Call takes ($Config, $Rpc, $Body).
     param(
         [Parameter(Mandatory)]$Config,
         [Parameter(Mandatory)]$Payload,
@@ -575,10 +577,14 @@ function Send-OutboxPayload {
     )
     if ([string](Get-Prop $Payload @('rpc')) -eq 'prompt_answer') {
         $id = Get-Prop $Payload @('id')
-        $answer = Get-Prop $Payload @('answer')
+        $since = ConvertTo-UtcTime (Get-Prop $Payload @('since'))
+        $answer = ''
+        if ($null -ne $since) {
+            $answer = Get-LastAssistantText -TranscriptPath ([string](Get-Prop $Payload @('transcript_path'))) -Since $since
+        }
         return (& $Call $Config 'prompt_answer' @{
             p_id     = $(if ($null -ne $id) { [long]$id } else { $null })
-            p_answer = $(if ($null -ne $answer) { [string]$answer } else { '' })
+            p_answer = [string]$answer
         })
     }
     return (& $Call $Config 'report' @{ p_payload = $Payload })
@@ -594,56 +600,88 @@ function ConvertTo-UtcTime {
     return $null
 }
 
+function Find-LastAssistantMessage {
+    # Walks transcript lines from the end. Returns @{ Text; Complete }: Text is the joined text
+    # parts of the last main-thread assistant message after Since ('' when none); Complete is
+    # true when an older line ended the search (an earlier message, or one at/before Since), so
+    # the lines before the given ones cannot change the result.
+    param([string[]]$Lines, [datetime]$Since)
+    $parts = New-Object 'System.Collections.Generic.List[string]'
+    $msgId = $null
+    $found = $false
+    for ($i = $Lines.Length - 1; $i -ge 0; $i--) {
+        $l = $Lines[$i]
+        if ($l.IndexOf('"assistant"') -lt 0) { continue }
+        $j = $null
+        try { $j = $l | ConvertFrom-Json } catch { continue }
+        if ([string](Get-Prop $j @('type')) -ne 'assistant') { continue }
+        if ((Get-Prop $j @('isSidechain')) -eq $true) { continue }
+        $ts = ConvertTo-UtcTime (Get-Prop $j @('timestamp'))
+        if ($null -eq $ts -or $ts -le $Since) { return @{ Text = ($parts -join "`n`n"); Complete = $true } }
+        $id = [string](Get-Prop $j @('message', 'id'))
+        if ($found -and (-not $id -or $id -ne $msgId)) { return @{ Text = ($parts -join "`n`n"); Complete = $true } }
+        $found = $true
+        $msgId = $id
+        $content = Get-Prop $j @('message', 'content')
+        $texts = @()
+        if ($content -is [string]) { if ($content) { $texts = @($content) } }
+        else {
+            foreach ($c in @($content)) {
+                if ([string](Get-Prop $c @('type')) -eq 'text') {
+                    $t = Get-Prop $c @('text')
+                    if ($t -is [string] -and $t) { $texts += $t }
+                }
+            }
+        }
+        # Walking backwards: put this line's parts before the ones already collected.
+        $parts.InsertRange(0, [string[]]$texts)
+    }
+    return @{ Text = ($parts -join "`n`n"); Complete = $false }
+}
+
 function Get-LastAssistantText {
     # Claude's final text of the turn: the text parts of the last main-thread assistant message
     # written after Since, joined by a blank line; '' when there is none (e.g. tool use only).
     # Claude Code writes one JSONL line per content block; the blocks of one message share
-    # message.id. The file is read from the end, so a long history costs little.
-    param([string]$TranscriptPath, [Parameter(Mandatory)][datetime]$Since)
+    # message.id. Only the tail of the file is read (WindowBytes, doubled while the search has
+    # not reached a line that ends it, up to the whole file), so a long history costs little.
+    param([string]$TranscriptPath, [Parameter(Mandatory)][datetime]$Since, [long]$WindowBytes = 1MB)
     try {
         if (-not $TranscriptPath -or -not (Test-Path -LiteralPath $TranscriptPath -PathType Leaf)) { return '' }
         $since = $Since.ToUniversalTime()
+        $utf8 = New-Object Text.UTF8Encoding $false
         # Claude Code may still hold the file open for writing.
         $fs = New-Object IO.FileStream($TranscriptPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
-        try { $raw = (New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8)).ReadToEnd() } finally { $fs.Dispose() }
-        $lines = $raw -split "`r?`n"
-        $parts = New-Object 'System.Collections.Generic.List[string]'
-        $msgId = $null
-        $found = $false
-        for ($i = $lines.Length - 1; $i -ge 0; $i--) {
-            $l = $lines[$i]
-            if ($l.IndexOf('"assistant"') -lt 0) { continue }
-            $j = $null
-            try { $j = $l | ConvertFrom-Json } catch { continue }
-            if ([string](Get-Prop $j @('type')) -ne 'assistant') { continue }
-            if ((Get-Prop $j @('isSidechain')) -eq $true) { continue }
-            $ts = ConvertTo-UtcTime (Get-Prop $j @('timestamp'))
-            if ($null -eq $ts -or $ts -le $since) { break }
-            $id = [string](Get-Prop $j @('message', 'id'))
-            if ($found -and (-not $id -or $id -ne $msgId)) { break }
-            $found = $true
-            $msgId = $id
-            $content = Get-Prop $j @('message', 'content')
-            $texts = @()
-            if ($content -is [string]) { if ($content) { $texts = @($content) } }
-            else {
-                foreach ($c in @($content)) {
-                    if ([string](Get-Prop $c @('type')) -eq 'text') {
-                        $t = Get-Prop $c @('text')
-                        if ($t -is [string] -and $t) { $texts += $t }
-                    }
+        try {
+            $len = $fs.Length
+            $window = [math]::Max([long]1, $WindowBytes)
+            while ($true) {
+                $offset = [math]::Max([long]0, $len - $window)
+                $count = [int]($len - $offset)
+                $buf = New-Object byte[] $count
+                [void]$fs.Seek($offset, [IO.SeekOrigin]::Begin)
+                $read = 0
+                while ($read -lt $count) {
+                    $n = $fs.Read($buf, $read, $count - $read)
+                    if ($n -le 0) { break }
+                    $read += $n
                 }
+                $lines = @($utf8.GetString($buf, 0, $read) -split "`r?`n")
+                # Mid-file, the first line is (possibly) cut: drop it.
+                if ($offset -gt 0) { $lines = if ($lines.Length -gt 1) { [string[]]$lines[1..($lines.Length - 1)] } else { [string[]]@() } }
+                $r = Find-LastAssistantMessage -Lines $lines -Since $since
+                if ($r.Complete -or $offset -eq 0) { return $r.Text }
+                $window *= 2
             }
-            # Walking backwards: put this line's parts before the ones already collected.
-            $parts.InsertRange(0, [string[]]$texts)
-        }
-        return ($parts -join "`n`n")
+        } finally { $fs.Dispose() }
     } catch { return '' }
 }
 
 function Add-PromptAnswerToOutbox {
-    # On the first Stop after a prompt reopened the session (Save-SessionPrompt), queues Claude's
-    # answer for prompt_answer() and clears the marker, so later turns send nothing.
+    # On the first Stop after a prompt reopened the session (Save-SessionPrompt), queues the
+    # request for prompt_answer() and clears the marker, so later turns send nothing. The
+    # transcript is not read here (the hook must stay instant): the detached sender extracts the
+    # answer (Send-OutboxPayload). since is $null when the opening time is unreadable.
     param([Parameter(Mandatory)][string]$SessionId, [string]$TranscriptPath)
     $file = Get-SessionStateFile $SessionId
     $st = Read-SessionState $file
@@ -651,9 +689,12 @@ function Add-PromptAnswerToOutbox {
     if (-not $id) { return }
     try {
         $since = ConvertTo-UtcTime $st['prompt_opened_at']
-        if ($null -eq $since) { $since = [datetime]::MinValue }
-        $text = Get-LastAssistantText -TranscriptPath $TranscriptPath -Since $since
-        Add-ReportToOutbox -Payload @{ rpc = 'prompt_answer'; id = [long]$id; answer = $text }
+        Add-ReportToOutbox -Payload @{
+            rpc             = 'prompt_answer'
+            id              = [long]$id
+            transcript_path = $TranscriptPath
+            since           = $(if ($null -ne $since) { $since.ToString('o') } else { $null })
+        }
     } finally {
         $st = Read-SessionState $file
         $st.Remove('prompt_request_id')
@@ -661,5 +702,6 @@ function Add-PromptAnswerToOutbox {
         try { [IO.File]::WriteAllText($file, ($st | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false)) } catch { }
     }
 }
+
 
 Export-ModuleMember -Function Save-SessionNotice, Save-SessionPrompt, Get-SessionNotice, Find-ClaudeProcess, Save-SessionProcess, Get-SessionProcess, Stop-SessionProcess, Save-SessionAccount, Get-SessionAccount, Get-ConfigDirKey, Get-ConfigDirEntries, Resolve-ClaudeConfigDir, Get-PreviousStatusline, Get-Prop, Invoke-ReportCall, Invoke-RpcCall, Send-OutboxPayload, Get-LastAssistantText, Add-PromptAnswerToOutbox, Get-ClaudeAccount, Get-GitBranch, Get-DeviceContext, New-ReportPayload, Test-ShouldSend, Write-ReporterLog, Get-ReporterHome, Read-ReporterConfig, Read-StdinJson, Add-ReportToOutbox
