@@ -136,9 +136,18 @@ Describe 'Invoke-Switch' {
     It 'developer mode to a signed-in account: toast and wait, then started' {
         New-Item -ItemType Directory -Path $script:acctDir -Force | Out-Null
         Invoke-TestSwitch (New-Request -Mode 'developer') @{ (Key $script:acctDir) = $script:target }
-        $script:events[0] | Should -Match '^notify:Claude monitor\|'
+        $script:events[0] | Should -Be 'notify:Claude monitor|Joe is moving "Fix the login bug" to aiagent7. It will reopen in a new window.'
         $script:events[1] | Should -Be 'sleep:30'
         (Get-Result).body.p_status | Should -Be 'started'
+        $st = Get-Content -LiteralPath (Join-Path $env:CLAUDE_MONITOR_HOME "state\$($script:sid).json") -Raw -Encoding UTF8 | ConvertFrom-Json
+        $st.switch_notice | Should -BeExactly ([string][char]0x26A0 + ' Joe is moving this session to aiagent7: it will reopen in a new window')
+    }
+    It 'developer mode to an account this PC is not signed in to keeps the sign-in texts' {
+        Invoke-TestSwitch (New-Request -Mode 'developer') @{}
+        $script:events[0] | Should -Be 'notify:Claude monitor|Joe is moving "Fix the login bug" to aiagent7. Sign in when the new window opens.'
+        $st = Get-Content -LiteralPath (Join-Path $env:CLAUDE_MONITOR_HOME "state\$($script:sid).json") -Raw -Encoding UTF8 | ConvertFrom-Json
+        $st.switch_notice | Should -BeExactly $script:notice
+        (Get-Result).body.p_status | Should -Be 'needs_sign_in'
     }
     It 'fails with no_transcript and stops nothing when the transcript is missing' {
         Remove-Item -LiteralPath $script:transcript -Force
@@ -385,6 +394,41 @@ Describe 'Invoke-SwitchPoll' {
         $script:pollCalls[1].body.p_id | Should -Be 1
         $script:pollCalls[2].body.p_id | Should -Be 2
         $script:pollCalls[2].body.p_reason | Should -Be 'bad_request'
+    }
+    It 'a batch writes every notice first, then shows one toast and waits once' {
+        $sid2 = $script:sid2 = '1c7b2a0f-4d3e-4f60-9b8c-2d3e4f5a6b7c'
+        Write-Utf8 (Join-Path $script:normal "projects\D--proj\$sid2.jsonl") ('{"type":"user","cwd":' + ($script:cwd | ConvertTo-Json) + '}')
+        $script:pollReply = [pscustomobject]@{ requests = @((New-Request -Id 1), (New-Request -Id 2 -SessionId $sid2), (New-Request -Id 3 -SessionId 'bad')); logins_due = $false }
+        $f = New-Fakes
+        $f.Notify = {
+            param($Title, $Body)
+            $script:events.Add("notify:$Title|$Body")
+            # Both notices are written before the toast.
+            foreach ($s in $script:sid, $script:sid2) { Test-Path -LiteralPath (Join-Path $env:CLAUDE_MONITOR_HOME "state\$s.json") | Should -BeTrue }
+        }
+        Invoke-SwitchPoll -Call $script:pollCall -Run (New-FakeRun @{}) -Now $script:now -Launch $f.Launch -Notify $f.Notify -Sleep $f.Sleep -Stop $f.Stop
+        $ev = $script:events.ToArray()
+        @($ev | Where-Object { $_ -like 'notify:*' }).Count | Should -Be 1
+        @($ev | Where-Object { $_ -like 'sleep:*' }) | Should -Be @('sleep:30')
+        $ev[0] | Should -Be 'notify:Claude monitor|Joe is moving "Fix the login bug" to aiagent7. Sign in when the new window opens.'
+        $ev[1] | Should -Be 'sleep:30'
+        @($ev | Where-Object { $_ -like 'stop:*' }) | Should -Be @("stop:$($script:sid)", "stop:$sid2")
+        foreach ($s in $script:sid, $sid2) {
+            (Get-Content -LiteralPath (Join-Path $env:CLAUDE_MONITOR_HOME "state\$s.json") -Raw -Encoding UTF8 | ConvertFrom-Json).switch_notice | Should -BeExactly $script:notice
+        }
+        $res = @($script:pollCalls | Where-Object { $_.rpc -eq 'switch_result' })
+        @($res | ForEach-Object { $_.body.p_id }) | Should -Be @(1, 2, 3)
+        @($res | ForEach-Object { $_.body.p_status }) | Should -Be @('needs_sign_in', 'needs_sign_in', 'failed')
+    }
+    It 'a batch of signed-in auto switches shows no toast and does not wait' {
+        $sid2 = '1c7b2a0f-4d3e-4f60-9b8c-2d3e4f5a6b7c'
+        Write-Utf8 (Join-Path $script:normal "projects\D--proj\$sid2.jsonl") ('{"type":"user","cwd":' + ($script:cwd | ConvertTo-Json) + '}')
+        New-Item -ItemType Directory -Path $script:acctDir -Force | Out-Null
+        $script:pollReply = [pscustomobject]@{ requests = @((New-Request -Id 1), (New-Request -Id 2 -SessionId $sid2)); logins_due = $false }
+        $f = New-Fakes
+        Invoke-SwitchPoll -Call $script:pollCall -Run (New-FakeRun @{ (Key $script:acctDir) = $script:target }) -Now $script:now -Launch $f.Launch -Notify $f.Notify -Sleep $f.Sleep -Stop $f.Stop
+        @($script:events.ToArray() | Where-Object { $_ -like 'notify:*' -or $_ -like 'sleep:*' }).Count | Should -Be 0
+        @($script:events.ToArray() | Where-Object { $_ -eq 'launch' }).Count | Should -Be 2
     }
     It 'stops quietly on a server error' {
         $script:pollReply = [pscustomobject]@{ error = 'bad_token' }

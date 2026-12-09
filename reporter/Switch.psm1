@@ -30,15 +30,22 @@ function Test-AccountFolder {
     return $key.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)
 }
 
-function Get-NormalFolder {
-    # The developer's normal Claude config folder to copy settings and trust from: an installed
-    # config_dirs entry that is not an account folder (else the default). With several, the one the
-    # transcript came from (Prefer) if it is one of them, else the default folder, else the first.
-    param([string]$Prefer, $Config)
+function Get-NormalFolders {
+    # The developer's normal Claude config folders: installed config_dirs entries that are not
+    # account folders, else the default folder. A malformed config.json gives the default folder.
+    param($Config)
     if (-not $PSBoundParameters.ContainsKey('Config')) { try { $Config = Read-ReporterConfig } catch { $Config = $null } }
     $normals = @()
     try { $normals = @((Get-ConfigDirEntries $Config).Values | ForEach-Object { $_.config_dir } | Where-Object { $_ -is [string] -and $_ -and -not (Test-AccountFolder $_) }) } catch { }
-    if ($normals.Count -eq 0) { return (Get-DefaultConfigDir) }
+    if ($normals.Count -eq 0) { $normals = @(Get-DefaultConfigDir) }
+    return [string[]]$normals
+}
+
+function Get-NormalFolder {
+    # The normal folder to copy settings and trust from: with several, the one the transcript came
+    # from (Prefer) if it is one of them, else the default folder, else the first.
+    param([string]$Prefer, $Config)
+    $normals = if ($PSBoundParameters.ContainsKey('Config')) { @(Get-NormalFolders -Config $Config) } else { @(Get-NormalFolders) }
     if ($Prefer) {
         $pk = Get-ConfigDirKey $Prefer
         foreach ($n in $normals) { if ((Get-ConfigDirKey $n) -eq $pk) { return [string]$n } }
@@ -105,15 +112,12 @@ function Get-LoginStatus {
 }
 
 function Get-KnownFolders {
-    # The reporter's installed Claude config folders (else the default) plus every account folder.
+    # The developer's normal folders (installed, else the default) plus every account folder.
     # A malformed config.json falls back to the default folder.
     param($Config)
-    if (-not $PSBoundParameters.ContainsKey('Config')) { try { $Config = Read-ReporterConfig } catch { $Config = $null } }
     $list = New-Object Collections.Generic.List[string]
     $seen = @{}
-    $installed = @()
-    try { $installed = @((Get-ConfigDirEntries $Config).Values | ForEach-Object { $_.config_dir } | Where-Object { $_ -is [string] -and $_ }) } catch { }
-    if ($installed.Count -eq 0) { $installed = @(Get-DefaultConfigDir) }
+    $installed = if ($PSBoundParameters.ContainsKey('Config')) { @(Get-NormalFolders -Config $Config) } else { @(Get-NormalFolders) }
     $accounts = @()
     $root = Get-AccountsRoot
     if (Test-Path -LiteralPath $root -PathType Container) {
@@ -413,6 +417,103 @@ function Send-SwitchResult {
     try { Write-ReporterLog ('switch {0}: {1}{2} -> {3}' -f $Id, $Status, $(if ($Reason) { " ($Reason)" } else { '' }), [string]$answer) } catch { }
 }
 
+function New-SwitchPlan {
+    # Checks one request and decides where it goes: transcript, cwd, normal (source) folder, target
+    # folder and whether the developer is warned first. Returns $null for a request without a valid
+    # id (skipped), else a plan; a plan with Fail set only reports that failure. Never throws.
+    param([Parameter(Mandatory)]$Request, [scriptblock]$Run)
+    $id = [long]0
+    if (-not [long]::TryParse([string](Get-Prop $Request @('id')), [ref]$id)) {
+        try { Write-ReporterLog 'switch: request without a valid id skipped' } catch { }
+        return $null
+    }
+    $plan = @{ Id = $id; Fail = $null }
+    $sid = [string](Get-Prop $Request @('session_id'))
+    $mode = [string](Get-Prop $Request @('mode'))
+    $email = [string](Get-Prop $Request @('email'))
+    $label = [string](Get-Prop $Request @('label'))
+    if ($sid -cnotmatch $script:SessionIdPattern -or $mode -notin 'auto', 'developer' -or -not $email.Trim() -or -not $label.Trim()) {
+        $plan.Fail = 'bad_request'
+        return $plan
+    }
+    $plan.SessionId = $sid
+    try {
+        $t = Find-Transcript -SessionId $sid
+        if (-not $t) { $plan.Fail = 'no_transcript'; return $plan }
+        if (-not $t.cwd -or -not (Test-Path -LiteralPath $t.cwd -PathType Container)) { $plan.Fail = 'no_cwd'; return $plan }
+        # Settings and trust come from the developer's normal folder, preferring the one holding
+        # the transcript (<folder>\projects\<project dir>\<sid>.jsonl) when it is a normal folder.
+        $plan.Transcript = $t
+        $plan.Source = Get-NormalFolder -Prefer (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $t.path)))
+    } catch {
+        $plan.Fail = 'no_transcript'
+        return $plan
+    }
+    try {
+        $target = if ($Run) { Resolve-TargetFolder -Email $email.Trim() -Label $label -Run $Run } else { Resolve-TargetFolder -Email $email.Trim() -Label $label }
+    } catch {
+        try { Write-ReporterLog ('switch {0}: {1}' -f $id, $_.Exception.GetType().Name) } catch { }
+        $plan.Fail = 'launch_error'
+        return $plan
+    }
+    $plan.Target = $target.folder
+    $plan.NeedsSignIn = -not $target.signed_in
+    $plan.Warn = ($mode -eq 'developer' -or $plan.NeedsSignIn)
+    $plan.Label = ConvertTo-DisplayText $label 40
+    $plan.Title = ConvertTo-DisplayText (Get-Prop $Request @('title'))
+    if (-not $plan.Title) { $plan.Title = 'this session' }
+    return $plan
+}
+
+function Save-PlanNotice {
+    # The status-line notice of the session being moved (sign in, or just a new window).
+    param([Parameter(Mandatory)][hashtable]$Plan, [datetime]$Now)
+    $tail = if ($Plan.NeedsSignIn) { 'sign in when the new window opens' } else { 'it will reopen in a new window' }
+    $notice = [string][char]0x26A0 + (' Joe is moving this session to {0}: {1}' -f $Plan.Label, $tail)
+    try { Save-SessionNotice -SessionId $Plan.SessionId -Text $notice -Until $Now.AddMinutes($script:NoticeMinutes) -Folder $Plan.Target } catch { }
+}
+
+function Get-PlanToast {
+    param([Parameter(Mandatory)][hashtable]$Plan)
+    $tail = if ($Plan.NeedsSignIn) { 'Sign in when the new window opens.' } else { 'It will reopen in a new window.' }
+    return ('Joe is moving "{0}" to {1}. {2}' -f $Plan.Title, $Plan.Label, $tail)
+}
+
+function Invoke-SwitchWarning {
+    # Warns the developer once for a set of plans: every session's notice first, then at most one
+    # toast (a sign-in one wins) and one 30 s wait. Plans that need no warning are ignored.
+    param([hashtable[]]$Plans, [scriptblock]$Notify, [scriptblock]$Sleep, [datetime]$Now)
+    $warn = @($Plans | Where-Object { $null -ne $_ -and -not $_.Fail -and $_.Warn })
+    if ($warn.Count -eq 0) { return }
+    foreach ($p in $warn) { Save-PlanNotice -Plan $p -Now $Now }
+    $first = @($warn | Where-Object { $_.NeedsSignIn }) + $warn | Select-Object -First 1
+    try { & $Notify 'Claude monitor' (Get-PlanToast $first) } catch { }
+    try { & $Sleep $script:NoticeWaitSeconds } catch { }
+}
+
+function Complete-Switch {
+    # Runs a plan: account folder refresh, stop of the old process, transcript copy, new window,
+    # result. Never throws.
+    param([Parameter(Mandatory)][hashtable]$Plan, [scriptblock]$Call, [scriptblock]$Launch, [scriptblock]$Stop)
+    if ($Plan.Fail) { Send-SwitchResult -Call $Call -Id $Plan.Id -Status 'failed' -Reason $Plan.Fail; return }
+    $t = $Plan.Transcript
+    try {
+        # A normal-folder target (switching back to the developer's own account) only gets the transcript.
+        if (Test-AccountFolder $Plan.Target) { Sync-AccountFolder -Source $Plan.Source -Target $Plan.Target -Cwd $t.cwd }
+        # Stop before copying: the old process may still be writing the transcript. If it will not
+        # stop, nothing is copied or launched (two live windows would diverge).
+        $stopped = try { & $Stop $Plan.SessionId } catch { 'still_running' }
+        if ([string]$stopped -eq 'still_running') { throw 'old process still running' }
+        Copy-Transcript -Transcript $t -Target $Plan.Target
+        & $Launch $t.cwd (New-ResumeScript -Cwd $t.cwd -Folder $Plan.Target -SessionId $Plan.SessionId)
+    } catch {
+        try { Write-ReporterLog ('switch {0}: {1}' -f $Plan.Id, $_.Exception.GetType().Name) } catch { }
+        Send-SwitchResult -Call $Call -Id $Plan.Id -Status 'failed' -Reason 'launch_error'
+        return
+    }
+    Send-SwitchResult -Call $Call -Id $Plan.Id -Status $(if ($Plan.NeedsSignIn) { 'needs_sign_in' } else { 'started' })
+}
+
 function Invoke-Switch {
     # Moves one session to the request's account: checks, optional notice and wait, account folder
     # refresh, stop of the old process, transcript copy, new window, result. Never throws.
@@ -426,56 +527,10 @@ function Invoke-Switch {
         [scriptblock]$Run,
         [datetime]$Now = (Get-Date)
     )
-    $id = [long]0
-    if (-not [long]::TryParse([string](Get-Prop $Request @('id')), [ref]$id)) {
-        try { Write-ReporterLog 'switch: request without a valid id skipped' } catch { }
-        return
-    }
-    $sid = [string](Get-Prop $Request @('session_id'))
-    $mode = [string](Get-Prop $Request @('mode'))
-    $email = [string](Get-Prop $Request @('email'))
-    $label = [string](Get-Prop $Request @('label'))
-    if ($sid -cnotmatch $script:SessionIdPattern -or $mode -notin 'auto', 'developer' -or -not $email.Trim() -or -not $label.Trim()) {
-        Send-SwitchResult -Call $Call -Id $id -Status 'failed' -Reason 'bad_request'
-        return
-    }
-    try {
-        $t = Find-Transcript -SessionId $sid
-        if (-not $t) { Send-SwitchResult -Call $Call -Id $id -Status 'failed' -Reason 'no_transcript'; return }
-        if (-not $t.cwd -or -not (Test-Path -LiteralPath $t.cwd -PathType Container)) { Send-SwitchResult -Call $Call -Id $id -Status 'failed' -Reason 'no_cwd'; return }
-        # Settings and trust come from the developer's normal folder, preferring the one holding
-        # the transcript (<folder>\projects\<project dir>\<sid>.jsonl) when it is a normal folder.
-        $source = Get-NormalFolder -Prefer (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $t.path)))
-    } catch {
-        Send-SwitchResult -Call $Call -Id $id -Status 'failed' -Reason 'no_transcript'
-        return
-    }
-    try {
-        $target = if ($Run) { Resolve-TargetFolder -Email $email.Trim() -Label $label -Run $Run } else { Resolve-TargetFolder -Email $email.Trim() -Label $label }
-        $needsSignIn = -not $target.signed_in
-        if ($mode -eq 'developer' -or $needsSignIn) {
-            $shownLabel = ConvertTo-DisplayText $label 40
-            $title = ConvertTo-DisplayText (Get-Prop $Request @('title'))
-            if (-not $title) { $title = 'this session' }
-            $notice = [string][char]0x26A0 + " Joe is moving this session to ${shownLabel}: sign in when the new window opens"
-            try { Save-SessionNotice -SessionId $sid -Text $notice -Until $Now.AddMinutes($script:NoticeMinutes) -Folder $target.folder } catch { }
-            try { & $Notify 'Claude monitor' ('Joe is moving "{0}" to {1}. Sign in when the new window opens.' -f $title, $shownLabel) } catch { }
-            & $Sleep $script:NoticeWaitSeconds
-        }
-        # A normal-folder target (switching back to the developer's own account) only gets the transcript.
-        if (Test-AccountFolder $target.folder) { Sync-AccountFolder -Source $source -Target $target.folder -Cwd $t.cwd }
-        # Stop before copying: the old process may still be writing the transcript. If it will not
-        # stop, nothing is copied or launched (two live windows would diverge).
-        $stopped = try { & $Stop $sid } catch { 'still_running' }
-        if ([string]$stopped -eq 'still_running') { throw 'old process still running' }
-        Copy-Transcript -Transcript $t -Target $target.folder
-        & $Launch $t.cwd (New-ResumeScript -Cwd $t.cwd -Folder $target.folder -SessionId $sid)
-    } catch {
-        try { Write-ReporterLog ('switch {0}: {1}' -f $id, $_.Exception.GetType().Name) } catch { }
-        Send-SwitchResult -Call $Call -Id $id -Status 'failed' -Reason 'launch_error'
-        return
-    }
-    Send-SwitchResult -Call $Call -Id $id -Status $(if ($needsSignIn) { 'needs_sign_in' } else { 'started' })
+    $plan = New-SwitchPlan -Request $Request -Run $Run
+    if ($null -eq $plan) { return }
+    Invoke-SwitchWarning -Plans @($plan) -Notify $Notify -Sleep $Sleep -Now $Now
+    Complete-Switch -Plan $plan -Call $Call -Launch $Launch -Stop $Stop
 }
 
 function Send-LoginReport {
@@ -506,16 +561,17 @@ function Test-LoginReportDue {
 }
 
 function Invoke-SwitchPoll {
-    # One run of the scheduled task: fetch this PC's switch requests, run them in order, and report
+    # One run of the scheduled task: fetch this PC's switch requests (one warning and wait for the
+    # whole batch), run them in order, and report
     # sign-ins when the server asks (at most hourly) and once after any switch. Never throws.
     param(
         [scriptblock]$Call = { param($Rpc, $Body) Invoke-DeviceRpc -Rpc $Rpc -Body $Body },
         [datetime]$Now = (Get-Date),
         [scriptblock]$Run,
-        [scriptblock]$Launch,
-        [scriptblock]$Notify,
-        [scriptblock]$Sleep,
-        [scriptblock]$Stop
+        [scriptblock]$Launch = { param($Cwd, $Script) Start-ResumeWindow -Cwd $Cwd -Script $Script },
+        [scriptblock]$Notify = { param($Title, $Body) Show-SwitchToast -Title $Title -Body $Body },
+        [scriptblock]$Sleep = { param($Seconds) Start-Sleep -Seconds $Seconds },
+        [scriptblock]$Stop = { param($SessionId) Stop-SessionProcess -SessionId $SessionId }
     )
     try {
         try { $r = & $Call 'next_switch' @{} } catch { Write-ReporterLog ('switch poll: ' + $_.Exception.GetType().Name); return }
@@ -526,9 +582,10 @@ function Invoke-SwitchPoll {
         }
         $requests = @(Get-Prop $r @('requests') | Where-Object { $null -ne $_ })
         if ($requests.Count -eq 0) { return }
-        $pass = @{ Call = $Call; Now = $Now }
-        foreach ($n in 'Run', 'Launch', 'Notify', 'Sleep', 'Stop') { if ($PSBoundParameters.ContainsKey($n)) { $pass[$n] = $PSBoundParameters[$n] } }
-        foreach ($req in $requests) { Invoke-Switch -Request $req @pass }
+        # Plan every request, warn the developer once for the whole batch, then run them in order.
+        $plans = @($requests | ForEach-Object { New-SwitchPlan -Request $_ -Run $Run } | Where-Object { $null -ne $_ })
+        Invoke-SwitchWarning -Plans $plans -Notify $Notify -Sleep $Sleep -Now $Now
+        foreach ($plan in $plans) { Complete-Switch -Plan $plan -Call $Call -Launch $Launch -Stop $Stop }
         Send-LoginReport -Call $Call -Run $Run -Now $Now
     } catch {
         try { Write-ReporterLog ('switch poll error: ' + $_.Exception.GetType().Name) } catch { }

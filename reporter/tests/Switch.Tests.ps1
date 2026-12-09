@@ -104,6 +104,15 @@ Describe 'Get-KnownFolders / Get-LoginReport' {
         $k | Should -Contain (Key $other)
         $k.Count | Should -Be 2
     }
+    It 'keeps the default folder when config_dirs holds only account folders' {
+        $a1 = Join-Path (Get-AccountsRoot) 'a1'
+        New-Item -ItemType Directory -Path $a1 -Force | Out-Null
+        Write-ReporterConfig ([ordered]@{ (Key $a1) = @{ config_dir = $a1 } })
+        $k = @(Get-KnownFolders | ForEach-Object { Key $_ })
+        $k | Should -Contain (Key $script:normal)
+        $k | Should -Contain (Key $a1)
+        $k.Count | Should -Be 2
+    }
     It 'falls back to the default folder and account folders when config.json is malformed' {
         New-Item -ItemType Directory -Path (Join-Path (Get-AccountsRoot) 'a1') -Force | Out-Null
         Write-Utf8 (Join-Path $env:CLAUDE_MONITOR_HOME 'config.json') '{ not json'
