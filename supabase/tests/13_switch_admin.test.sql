@@ -2,7 +2,7 @@ begin;
 create extension if not exists pgtap;
 \ir support/helpers.inc
 
-select plan(47);
+select plan(50);
 
 select tests.make_admin() as admin_id \gset
 select tests.make_account('Main S', 'src@example.test', 'main') as acc_s \gset
@@ -161,6 +161,25 @@ insert into limit_events (account_id, win, resets_at) values (:'acc_e', 'unknown
 select ok(not account_blocked(:'acc_e'), 'account_blocked: unknown event does not block');
 insert into limit_events (account_id, win, resets_at) values (:'acc_e', 'seven_day', now() + interval '2 days');
 select ok(account_blocked(:'acc_e'), 'account_blocked: unresolved event with future reset blocks');
+
+-- request_rejects_moved: the old row of a session that now reports under another account
+reset role;
+insert into sessions (session_id, account_id, device_id, state, last_seen_at)
+  values ('88888888-8888-8888-8888-888888888888', :'acc_s', :'dev1', 'idle', now() - interval '1 hour') returning id as s_moved_old \gset
+insert into sessions (session_id, account_id, device_id, state, last_seen_at)
+  values ('88888888-8888-8888-8888-888888888888', :'acc_e', :'dev1', 'idle', now()) returning id as s_moved_new \gset
+insert into sessions (session_id, account_id, device_id, state, last_working_at)
+  values ('99999999-9999-9999-9999-999999999999', :'acc_s', :'dev1', 'working', null) returning id as s_work_null \gset
+select tests.as_user(:'admin_id', 'aal2');
+select throws_ok(format('select request_switch(array[%s]::bigint[], %L::uuid, ''auto'')', :s_moved_old, :'acc_b'), '22023',
+  'session moved to another account', 'request_rejects_moved: superseded row refused');
+select is(cardinality(request_switch(array[:s_moved_new]::bigint[], :'acc_b', 'auto')), 1,
+  'request_rejects_moved: the newest row is switchable');
+
+-- request_rejects_working_and_ended: working without last_working_at counts as fresh
+select throws_ok(format('select request_switch(array[%s]::bigint[], %L::uuid, ''auto'')', :s_work_null, :'acc_b'), '22023',
+  'session not switchable', 'request_rejects_working_and_ended: working with no last_working_at');
+reset role;
 
 -- admin_only
 select tests.as_user(:'admin_id', 'aal1');

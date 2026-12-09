@@ -185,9 +185,18 @@ begin
 
   v_idle := coalesce((select idle_alert_hours from settings where id = 1), 3);
   for s in select * from sessions where id = any(p_sessions) order by id loop
+    -- Working with no last_working_at counts as fresh (as in the panel).
     if s.state = 'ended'
-       or (s.state = 'working' and s.last_working_at > now() - make_interval(secs => 2 * v_idle * 3600)) then
+       or (s.state = 'working' and (s.last_working_at is null
+                                    or s.last_working_at > now() - make_interval(secs => 2 * v_idle * 3600))) then
       raise exception 'session not switchable' using errcode = '22023';
+    end if;
+    -- Sessions are unique per (session_id, account_id): after a switch the old row stays. Only the
+    -- row the session reports under now can be switched.
+    if exists (select 1 from sessions o
+                where o.device_id = s.device_id and o.session_id = s.session_id
+                  and o.account_id is distinct from s.account_id and o.last_seen_at > s.last_seen_at) then
+      raise exception 'session moved to another account' using errcode = '22023';
     end if;
     if exists (select 1 from switch_requests r
                 where r.device_id = dev.id and r.session_id = s.session_id
