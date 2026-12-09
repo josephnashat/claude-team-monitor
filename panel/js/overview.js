@@ -1,6 +1,6 @@
 import { db } from './db.js';
 import { h } from './dom.js';
-import { liveState, limitView, forecast, ago, semverLt, visibleWarnings, optionalResult, rowBlockReason, promptBlockReason, atLimitAccountIds, needsUpdate, FALLBACK_REPORTER_VERSION } from './logic.js';
+import { liveState, limitView, forecast, ago, semverLt, visibleWarnings, optionalResult, rowBlockReason, promptBlockReason, atLimitAccountIds, needsUpdate, latestReporterVersion } from './logic.js';
 import { renderInsights } from './insights.js';
 import { renderNotifications } from './notifications.js';
 import { dismissControl } from './dismiss.js';
@@ -85,7 +85,7 @@ async function load() {
     // Recent prompts with their answers (optional too: only the Last prompt column needs them).
     prompts: prompts.error ? [] : prompts.data || [],
     // Published reporter version (optional: a failed load falls back to the built-in one).
-    latestReporter: (!release.error && release.data?.version) || FALLBACK_REPORTER_VERSION,
+    latestReporter: latestReporterVersion(release),
   };
 }
 

@@ -1,7 +1,7 @@
 process.env.TZ = 'UTC';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, switchable, stuckGroups, optionGroups, switchStatusText, movedAway, rowBlockReason, promptBlockReason, limitText, promptStatusText, atLimitAccountIds, needsUpdate, cancellable, clockHM, HM_OPTIONS } from '../js/logic.js';
+import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, switchable, stuckGroups, optionGroups, switchStatusText, movedAway, rowBlockReason, promptBlockReason, limitText, promptStatusText, atLimitAccountIds, needsUpdate, cancellable, clockHM, HM_OPTIONS, latestReporterVersion, FALLBACK_REPORTER_VERSION } from '../js/logic.js';
 
 const now = new Date('2026-12-08T12:00:00Z');
 const minAgo = (m) => new Date(now.getTime() - m * 60000).toISOString();
@@ -441,4 +441,11 @@ test('needsUpdate compares the device version to the published one', () => {
   assert.equal(needsUpdate(null, '1.2.0'), true);
   assert.equal(needsUpdate('', '1.2.0'), true);
   assert.equal(needsUpdate('1.2.0', null), false);
+});
+
+test('latestReporterVersion: the published release, else the built-in fallback', () => {
+  assert.equal(latestReporterVersion({ data: { version: '1.3.0' }, error: null }), '1.3.0');
+  assert.equal(latestReporterVersion({ data: null, error: null }), FALLBACK_REPORTER_VERSION);
+  assert.equal(latestReporterVersion({ data: { version: '1.3.0' }, error: new Error('x') }), FALLBACK_REPORTER_VERSION);
+  assert.equal(latestReporterVersion(undefined), FALLBACK_REPORTER_VERSION);
 });

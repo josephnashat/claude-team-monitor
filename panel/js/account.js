@@ -1,6 +1,6 @@
 import { db } from './db.js';
 import { h } from './dom.js';
-import { liveState, ago, toCsv, groupTotals, atLimitAccountIds } from './logic.js';
+import { liveState, ago, toCsv, groupTotals, atLimitAccountIds, optionalResult, latestReporterVersion } from './logic.js';
 import { mountPage, check, fmtDate, fmtDuration } from './page.js';
 import { sessionContext, sessionTable } from './overview.js';
 
@@ -13,6 +13,7 @@ const CSV_COLUMNS = ['title', 'device', 'win_user', 'cwd', 'branch', 'local_ip',
 const NONE = '(none)';
 const LIVE_WINDOW_MS = 10 * 60000;
 const REQUEST_LIMIT = 500;
+const OPTIONAL_TIMEOUT_MS = 8000;
 
 export function renderAccount(main, routeName) {
   const id = decodeURIComponent(routeName.slice('account-'.length));
@@ -21,7 +22,7 @@ export function renderAccount(main, routeName) {
   const load = async () => {
     const since = new Date(Date.now() - state.days * 86400000).toISOString();
     const liveSince = new Date(Date.now() - LIVE_WINDOW_MS).toISOString();
-    const [acct, sessions, history, events, devices, settings, live, accounts, status] = await Promise.all([
+    const [acct, sessions, history, events, devices, settings, live, accounts, status, release] = await Promise.all([
       db.from('accounts').select('*').eq('id', id).maybeSingle(),
       db.from('sessions').select('*').eq('account_id', id).gte('started_at', since)
         .order('started_at', { ascending: false }).limit(SESSION_LIMIT),
@@ -35,6 +36,8 @@ export function renderAccount(main, routeName) {
         .order('last_seen_at', { ascending: false }),
       db.from('accounts').select('id, label'),
       db.from('account_status').select('*').eq('account_id', id),
+      // Optional: a failed or slow load falls back to the built-in version for the outdated badge.
+      optionalResult(db.from('reporter_release').select('version').eq('id', 1).maybeSingle(), OPTIONAL_TIMEOUT_MS),
     ]);
     check(acct, sessions, history, events, devices, settings, live, accounts, status);
     // Rows of the live sessions under any account, and their switch and prompt requests: a session
@@ -57,7 +60,7 @@ export function renderAccount(main, routeName) {
       idleHours: settings.data?.idle_alert_hours, live: live.data, peers, requests,
       labels: new Map(accounts.data.map((a) => [a.id, a.label])), status: status.data,
       events: events.data, devices: new Map(devices.data.map((d) => [d.id, d.name])),
-      deviceRows: devices.data };
+      deviceRows: devices.data, latestReporter: latestReporterVersion(release) };
   };
 
   const reload = mountPage(main, load, (d) => draw(main, d, state, reload));
@@ -135,6 +138,7 @@ function draw(main, d, state, reload) {
   const ctx = sessionContext({
     now: d.now, idle: d.idleHours, sessions: [...d.live, ...d.peers], requests: d.requests,
     labels: d.labels, devices: d.deviceRows, blocked: atLimitAccountIds(d.status, d.now), refresh: reload,
+    latestReporter: d.latestReporter,
   });
   const liveRows = d.live.filter((s) => liveState([s], d.now, d.idleHours) !== 'offline');
   const liveSection = h('section', null,
