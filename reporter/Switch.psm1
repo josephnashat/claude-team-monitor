@@ -341,6 +341,7 @@ $script:PromptMaxChars = 2000
 $script:NoticeMinutes = 10
 $script:NoticeWaitSeconds = 30
 $script:LoginReportMinutes = 60
+$script:PromptFileMinutes = 60
 
 function Invoke-DeviceRpc {
     # Synchronous POST to a device RPC with this PC's token; returns the server's result.
@@ -394,9 +395,11 @@ function Find-ClaudeExe {
 }
 
 function New-PromptResumeScript {
-    # The fixed command the new window runs for a prompt request: stop at the first error, go to
-    # the session's folder, select its config folder, read the prompt file into a variable and
-    # delete the file, then resume the session with the prompt as one argument.
+    # The fixed command the new window runs for a prompt request: stop at the first error, read the
+    # prompt file into a variable and delete the file (first, so a failing step after it never
+    # leaves the prompt on disk), go to the session's folder, select its config folder, then
+    # resume the session with the prompt as one argument after `--` (a prompt starting with `-`
+    # must not reach claude's option parser; the `--` sits after --% so PowerShell keeps it).
     # The prompt never becomes script text. Windows PowerShell 5.1 cannot pass every string to a
     # native program intact (it miscounts \" when deciding to add quotes), so the script quotes
     # the prompt itself by the Windows rules (\" for a quote, backslashes before a quote or the
@@ -415,15 +418,15 @@ function New-PromptResumeScript {
     $file = ConvertTo-PsLiteral $PromptFile
     return (@(
         '$ErrorActionPreference=''Stop'''
-        ('Set-Location -LiteralPath ' + (ConvertTo-PsLiteral $Cwd))
-        $envPart
         ('$p=[IO.File]::ReadAllText(' + $file + ',[Text.Encoding]::UTF8)')
         ('Remove-Item -LiteralPath ' + $file + ' -ErrorAction SilentlyContinue')
+        ('Set-Location -LiteralPath ' + (ConvertTo-PsLiteral $Cwd))
+        $envPart
         '$q=[string][char]34'
         '$env:CLAUDE_MONITOR_PROMPT=$q+([regex]::Replace($p,''(\\*)''+$q,{param($m) $m.Groups[1].Value*2+''\''+$q}) -replace ''(\\+)\z'',''$1$1'')+$q'
         'Remove-Variable p,q'
         '$ErrorActionPreference=''Continue'''
-        ('& ' + (ConvertTo-PsLiteral $Claude) + ' --resume ' + $SessionId + ' --% %CLAUDE_MONITOR_PROMPT%')
+        ('& ' + (ConvertTo-PsLiteral $Claude) + ' --resume ' + $SessionId + ' --% -- %CLAUDE_MONITOR_PROMPT%')
     ) -join '; ')
 }
 
@@ -464,8 +467,9 @@ function Send-SwitchResult {
 
 function New-PromptPlan {
     # A prompt request reopens the session where it is: the folder holding the transcript, with no
-    # folder sync, transcript copy or trust change. That folder must be signed in, else the request
-    # fails with not_signed_in before anything is shown or stopped.
+    # folder sync, transcript copy or trust change. That folder must be signed in to the request's
+    # account (email, case-insensitive), else the request fails with not_signed_in before anything
+    # is shown or stopped.
     param([Parameter(Mandatory)]$Request, [Parameter(Mandatory)][hashtable]$Plan, [scriptblock]$Run)
     $Plan.Kind = 'prompt'
     $sid = [string](Get-Prop $Request @('session_id'))
@@ -490,7 +494,11 @@ function New-PromptPlan {
         return $Plan
     }
     $login = if ($Run) { Get-LoginStatus -ConfigDir $Plan.Target -Run $Run } else { Get-LoginStatus -ConfigDir $Plan.Target }
-    if (-not $login.signed_in) { $Plan.Fail = 'not_signed_in'; return $Plan }
+    $email = [string](Get-Prop $Request @('email'))
+    if (-not $login.signed_in -or -not $login.email -or -not $email.Trim() -or ($login.email -ine $email.Trim())) {
+        $Plan.Fail = 'not_signed_in'
+        return $Plan
+    }
     $Plan.Claude = Find-ClaudeExe
     if (-not $Plan.Claude) { $Plan.Fail = 'launch_error'; return $Plan }
     $Plan.NeedsSignIn = $false
@@ -688,6 +696,21 @@ function Test-LoginReportDue {
     } catch { return $true }
 }
 
+function Remove-StalePromptFiles {
+    # Prompt files a launch never read (the window failed to start, or was closed at once) are
+    # deleted after 60 minutes. Never throws.
+    param([datetime]$Now)
+    try {
+        $dir = Join-Path (Get-ReporterHome) 'prompts'
+        if (-not (Test-Path -LiteralPath $dir -PathType Container)) { return }
+        $cutoff = $Now.ToUniversalTime().AddMinutes(-$script:PromptFileMinutes)
+        foreach ($f in @(Get-ChildItem -LiteralPath $dir -Filter '*.txt' -File -Force -ErrorAction Stop)) {
+            if ($f.Extension -ine '.txt' -or $f.LastWriteTimeUtc -ge $cutoff) { continue }
+            try { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop } catch { }
+        }
+    } catch { }
+}
+
 function Invoke-SwitchPoll {
     # One run of the scheduled task: fetch this PC's switch and prompt requests (one warning and
     # wait for the whole batch), run them in order, and report
@@ -703,6 +726,7 @@ function Invoke-SwitchPoll {
         [scriptblock]$Stop = { param($SessionId) Stop-SessionProcess -SessionId $SessionId },
         [scriptblock]$Update = { param($Offer, $Call) Invoke-ReporterUpdate -Offer $Offer -Call $Call -Folders (Get-NormalFolders) }
     )
+    Remove-StalePromptFiles -Now $Now
     try {
         try { $r = & $Call 'next_switch' @{} } catch { Write-ReporterLog ('switch poll: ' + $_.Exception.GetType().Name); return }
         $err = Get-Prop $r @('error')

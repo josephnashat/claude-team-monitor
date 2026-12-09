@@ -491,7 +491,7 @@ Describe 'prompt requests' {
         $script:launches[0].cwd | Should -Be $script:cwd
         $s = $script:launches[0].script
         $s | Should -Match ([regex]::Escape('Remove-Item Env:\CLAUDE_CONFIG_DIR'))
-        $s | Should -Match ([regex]::Escape("& 'C:\Tools\claude.exe' --resume $($script:sid) --% %CLAUDE_MONITOR_PROMPT%"))
+        $s | Should -Match ([regex]::Escape("& 'C:\Tools\claude.exe' --resume $($script:sid) --% -- %CLAUDE_MONITOR_PROMPT%"))
         $s | Should -Match ([regex]::Escape("'" + $script:promptFile + "'"))
         $s | Should -Not -Match '"'
     }
@@ -525,6 +525,42 @@ Describe 'prompt requests' {
         (Get-Result).body.p_reason | Should -Be 'not_signed_in'
         Test-Path -LiteralPath (Join-Path $env:CLAUDE_MONITOR_HOME "state\$($script:sid).json") | Should -BeFalse
         Test-Path -LiteralPath $script:promptFile | Should -BeFalse
+    }
+    It 'fails with not_signed_in before any notice, stop or launch when the folder is signed in to another account' {
+        Invoke-TestPoll @(New-PromptRequest) @{ (Key $script:normal) = 'someone.else@example.com' }
+        $script:events.ToArray() | Should -Be @('call:switch_result')
+        (Get-Result).body.p_status | Should -Be 'failed'
+        (Get-Result).body.p_reason | Should -Be 'not_signed_in'
+        Test-Path -LiteralPath (Join-Path $env:CLAUDE_MONITOR_HOME "state\$($script:sid).json") | Should -BeFalse
+        Test-Path -LiteralPath $script:promptFile | Should -BeFalse
+    }
+    It 'compares the signed-in email with the request email ignoring case' {
+        Invoke-TestPoll @(New-PromptRequest) @{ (Key $script:normal) = 'Dev@Example.COM' }
+        (Get-Result).body.p_status | Should -Be 'started'
+    }
+    It 'each poll deletes prompt files older than 60 minutes and keeps newer ones' {
+        $dir = Join-Path $env:CLAUDE_MONITOR_HOME 'prompts'
+        $old = Join-Path $dir '7.txt'
+        $fresh = Join-Path $dir '8.txt'
+        $other = Join-Path $dir 'keep.log'
+        foreach ($f in $old, $fresh, $other) { Write-Utf8 $f 'x' }
+        $nowUtc = (Get-Date).ToUniversalTime()
+        (Get-Item -LiteralPath $old).LastWriteTimeUtc = $nowUtc.AddMinutes(-61)
+        (Get-Item -LiteralPath $other).LastWriteTimeUtc = $nowUtc.AddMinutes(-61)
+        (Get-Item -LiteralPath $fresh).LastWriteTimeUtc = $nowUtc.AddMinutes(-59)
+        $script:pollReply = [pscustomobject]@{ requests = @(); logins_due = $false }
+        Invoke-SwitchPoll -Call { param($Rpc, $Body) if ($Rpc -eq 'next_switch') { return $script:pollReply }; 'ok' } -Run (New-FakeRun @{}) -Now $nowUtc
+        Test-Path -LiteralPath $old | Should -BeFalse
+        Test-Path -LiteralPath $fresh | Should -BeTrue
+        Test-Path -LiteralPath $other | Should -BeTrue
+    }
+    It 'cleans up old prompt files even when the server cannot be reached' {
+        $old = Join-Path $env:CLAUDE_MONITOR_HOME 'prompts\9.txt'
+        Write-Utf8 $old 'x'
+        $nowUtc = (Get-Date).ToUniversalTime()
+        (Get-Item -LiteralPath $old).LastWriteTimeUtc = $nowUtc.AddMinutes(-120)
+        Invoke-SwitchPoll -Call { param($Rpc, $Body) throw 'offline' } -Run (New-FakeRun @{}) -Now $nowUtc
+        Test-Path -LiteralPath $old | Should -BeFalse
     }
     It 'rejects a prompt that is too long, empty or not text: bad_request, nothing launched' {
         $signed = @{ (Key $script:normal) = 'dev@example.com' }
@@ -622,10 +658,12 @@ public static class FakeClaude { public static int Main(string[] a) {
             ('"; New-Item -ItemType File -Path ''' + $script:payloadMarker + '''; "'),
             '%PATH% %CLAUDE_MONITOR_PROMPT% ^& !x!',
             'C:\dir with\ "x"\\',
-            "caf$([char]0xE9) $([char]::ConvertFromUtf32(0x1F600)) done"
+            "caf$([char]0xE9) $([char]::ConvertFromUtf32(0x1F600)) done",
+            "- bullet`n- two",
+            '--help'
         )
     }
-    It 'passes <_> unchanged as the --resume prompt argument' -ForEach @(0..9) {
+    It 'passes <_> unchanged as the --resume prompt argument, after --' -ForEach @(0..11) {
         $prompt = $script:prompts[$_]
         $folder = Join-Path $TestDrive 'acct [1]'
         $cwd = Join-Path $TestDrive "it's here"
@@ -652,10 +690,12 @@ public static class FakeClaude { public static int Main(string[] a) {
         $p.WaitForExit()
         $err.Result | Should -BeNullOrEmpty
         $got = [IO.File]::ReadAllText($out, [Text.Encoding]::UTF8) -split [char]1
-        $got.Count | Should -Be 3
+        # Exactly --resume <id> -- <prompt>: options end before the prompt, so "- x" or "--help" is text.
+        $got.Count | Should -Be 4
         $got[0] | Should -BeExactly '--resume'
         $got[1] | Should -BeExactly $sid
-        $got[2] | Should -BeExactly $prompt
+        $got[2] | Should -BeExactly '--'
+        $got[3] | Should -BeExactly $prompt
         $seen = [IO.File]::ReadAllText($out + '.env', [Text.Encoding]::UTF8) -split [char]1
         $seen[0] | Should -BeExactly $folder
         $seen[1] | Should -BeExactly $cwd
@@ -677,6 +717,26 @@ public static class FakeClaude { public static int Main(string[] a) {
         $null = $p.StandardError.ReadToEndAsync()
         $null = $p.StandardOutput.ReadToEnd()
         $p.WaitForExit()
+        Test-Path -LiteralPath $out | Should -BeFalse
+    }
+    It 'reads and deletes the prompt file before going to the session folder (a missing folder leaves no file)' {
+        $out = Join-Path $TestDrive 'out-nocwd.txt'
+        $pf = Join-Path $TestDrive 'prompt-nocwd.txt'
+        [IO.File]::WriteAllText($pf, 'private prompt', (New-Object Text.UTF8Encoding $false))
+        $s = & (Get-Module Switch) { param($a, $b, $c, $d, $e) New-PromptResumeScript -SessionId $a -Folder $b -Cwd $c -PromptFile $d -Claude $e } $script:sid $TestDrive (Join-Path $TestDrive 'gone-folder') $pf $script:fakeExe
+        $psi = New-Object Diagnostics.ProcessStartInfo
+        $psi.FileName = 'powershell.exe'
+        $psi.Arguments = '-NoProfile -ExecutionPolicy Bypass -Command "' + $s + '"'
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.EnvironmentVariables['FAKE_CLAUDE_OUT'] = $out
+        $p = [Diagnostics.Process]::Start($psi)
+        $null = $p.StandardError.ReadToEndAsync()
+        $null = $p.StandardOutput.ReadToEnd()
+        $p.WaitForExit()
+        Test-Path -LiteralPath $pf | Should -BeFalse
         Test-Path -LiteralPath $out | Should -BeFalse
     }
     It 'refuses a bad session id' {
