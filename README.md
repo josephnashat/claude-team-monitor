@@ -110,9 +110,18 @@ It arrives on Telegram as "📣 <PC> · <account> (<project>): <message>" (with 
 
 Limits: the message can be 500 characters, the condition 200, and each PC can send 20 per hour. Each use costs that account a few hundred tokens.
 
-To get the command on a computer, run the install command again (step 6) with the same values. You do not need a new device. The install command is only shown once; if you no longer have it, the same three values are saved in `%LOCALAPPDATA%\ClaudeMonitor\config.json` on that computer. Download the latest `reporter` folder first, so the new files are used.
+**Updating an existing setup** (to get `/notify-joe` and the new database parts):
 
-**Updating an existing setup:** run `npx supabase db push` again to add the new database parts. The website updates by itself after you push to `main`.
+1. You (the owner) run `npx supabase db push` first, before updating any computer. The website updates by itself after you push to `main`.
+2. On each computer, download the latest code ZIP, the same way as in step 6 (GitHub: **Code**, **Download ZIP**, then unzip).
+3. Open PowerShell in its `reporter` folder and run `powershell -ExecutionPolicy Bypass -File install.ps1`. You do not need a new device or the install command: the saved values are reused (it prints `Update mode: reusing saved ...`). If that computer was installed with `-ConfigDir`, add `-ConfigDir "<folder>"`.
+4. Check that it prints `Test call result: ok`.
+5. Restart Claude Code.
+
+Good to know:
+- An account that is limited at the moment of the update will not get its first "available again" message; later limits work normally.
+- The **Notifications** list on the Overview shows the last 7 days.
+- The cost figure in **Usage this week** is an estimate, not a bill.
 
 ## 9. Troubleshooting
 

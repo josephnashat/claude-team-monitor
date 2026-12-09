@@ -3,7 +3,7 @@ BeforeAll {
 
     # Runs install/uninstall in a real child powershell with the reporter home redirected into TestDrive.
     function script:Invoke-Installer {
-        param([string]$Script, [string]$Home_, [string[]]$Arguments = @())
+        param([string]$Script, [string]$Home_, [string[]]$Arguments = @(), [hashtable]$Env = @{})
         $psi = New-Object Diagnostics.ProcessStartInfo
         $psi.FileName = 'powershell.exe'
         $psi.Arguments = ('-NoProfile -ExecutionPolicy Bypass -File "{0}" {1}' -f (Join-Path $script:reporter $Script), ($Arguments -join ' '))
@@ -12,6 +12,7 @@ BeforeAll {
         $psi.RedirectStandardOutput = $true
         $psi.RedirectStandardError = $true
         $psi.EnvironmentVariables['CLAUDE_MONITOR_HOME'] = $Home_
+        foreach ($k in $Env.Keys) { $psi.EnvironmentVariables[$k] = $Env[$k] }
         $p = [Diagnostics.Process]::Start($psi)
         $p.StandardInput.Close()
         $out = $p.StandardOutput.ReadToEnd()
@@ -36,6 +37,17 @@ BeforeAll {
         Invoke-Installer 'uninstall.ps1' $E.Home @('-ConfigDir', ('"' + $E.Cfg + '"'))
     }
     function script:Read-Json { param($Path) Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json }
+    # Re-runs install.ps1 with only the given arguments (update mode: values come from config.json).
+    function script:Update {
+        param($E, [string[]]$Arguments = @(), [hashtable]$Env = @{})
+        Invoke-Installer 'install.ps1' $E.Home (@('-Silent', '-SkipTestCall') + $Arguments) -Env $Env
+    }
+    # A throwaway USERPROFILE, so a run without -ConfigDir can never touch the real %USERPROFILE%\.claude.
+    function script:New-Profile {
+        $p = Join-Path $TestDrive ('prof-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory $p -Force | Out-Null
+        $p
+    }
 }
 
 Describe 'install.ps1' {
@@ -220,6 +232,85 @@ Describe 'install.ps1' {
         $r = Invoke-Installer 'install.ps1' $e.Home @('-SupabaseUrl', 'http://x', '-ConfigDir', ('"' + $e.Cfg + '"'), '-Silent', '-SkipTestCall')
         $r.Code | Should -Not -Be 0
         Test-Path $e.Settings | Should -BeFalse
+    }
+}
+
+Describe 'install.ps1 update mode' {
+    It 'reuses the saved values when re-run with no values (a)' {
+        $e = New-Env
+        (Install $e).Code | Should -Be 0
+        Remove-Item (Join-Path $e.Cfg 'commands\notify-joe.md')
+        $r = Update $e @('-ConfigDir', ('"' + $e.Cfg + '"'))
+        $r.Code | Should -Be 0
+        $r.Out | Should -Match ([regex]::Escape('Update mode: reusing saved Supabase URL, anon key and device token from ' + (Join-Path $e.Home 'config.json')))
+        ($r.Out + $r.Err) | Should -Not -Match 'cam_tok'
+        $c = Read-Json (Join-Path $e.Home 'config.json')
+        $c.supabase_url | Should -Be 'http://127.0.0.1:9'
+        $c.anon_key | Should -Be 'anon'
+        $c.device_token | Should -Be 'cam_tok'
+        Test-Path (Join-Path $e.Cfg 'commands\notify-joe.md') | Should -BeTrue
+    }
+    It 'an explicit value wins per field (b)' {
+        $e = New-Env
+        (Install $e).Code | Should -Be 0
+        $r = Update $e @('-DeviceToken', 'cam_new', '-ConfigDir', ('"' + $e.Cfg + '"'))
+        $r.Code | Should -Be 0
+        ($r.Out + $r.Err) | Should -Not -Match 'cam_new'
+        $c = Read-Json (Join-Path $e.Home 'config.json')
+        $c.supabase_url | Should -Be 'http://127.0.0.1:9'
+        $c.anon_key | Should -Be 'anon'
+        $c.device_token | Should -Be 'cam_new'
+    }
+    It 'still asks for -SupabaseUrl when there is no saved config (c)' {
+        $e = New-Env
+        $r = Update $e @('-ConfigDir', ('"' + $e.Cfg + '"'))
+        $r.Code | Should -Be 1
+        $r.Err | Should -Match 'Missing -SupabaseUrl'
+        Test-Path $e.Settings | Should -BeFalse
+    }
+    It 'stops and changes nothing when the saved config.json cannot be read (d)' {
+        $e = New-Env
+        (Install $e).Code | Should -Be 0
+        $cfgFile = Join-Path $e.Home 'config.json'
+        [IO.File]::WriteAllText($cfgFile, '{ not json')
+        $before = [IO.File]::ReadAllBytes($e.Settings)
+        $r = Update $e @('-ConfigDir', ('"' + $e.Cfg + '"'))
+        $r.Code | Should -Be 1
+        $r.Err | Should -Match 'Missing -SupabaseUrl'
+        $r.Err | Should -Match 'could not be read'
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($e.Settings)) | Should -Be ([Convert]::ToBase64String($before))
+        [IO.File]::ReadAllText($cfgFile) | Should -Be '{ not json'
+    }
+    It 'without -ConfigDir updates the one saved folder, not the default one (e)' {
+        $e = New-Env
+        $prof = New-Profile
+        (Invoke-Installer 'install.ps1' $e.Home @('-SupabaseUrl', 'http://127.0.0.1:9', '-AnonKey', 'anon', '-DeviceToken', 'cam_tok', '-ConfigDir', ('"' + $e.Cfg + '"'), '-Silent', '-SkipTestCall') -Env @{ USERPROFILE = $prof }).Code | Should -Be 0
+        Remove-Item (Join-Path $e.Cfg 'commands\notify-joe.md')
+        $r = Update $e -Env @{ USERPROFILE = $prof }
+        $r.Code | Should -Be 0
+        Test-Path (Join-Path $prof '.claude') | Should -BeFalse
+        Test-Path (Join-Path $e.Cfg 'commands\notify-joe.md') | Should -BeTrue
+        @((Read-Json (Join-Path $e.Home 'config.json')).config_dirs.PSObject.Properties).Count | Should -Be 1
+    }
+    It 'keeps every saved folder, and without -ConfigDir stops when there are several (f)' {
+        $a = New-Env
+        $b = [pscustomobject]@{ Home = $a.Home; Cfg = (Join-Path (Split-Path $a.Cfg) 'claude-b'); Settings = $null }
+        New-Item -ItemType Directory $b.Cfg | Out-Null
+        $b.Settings = Join-Path $b.Cfg 'settings.json'
+        $prof = New-Profile
+        (Install $a).Code | Should -Be 0
+        (Install $b).Code | Should -Be 0
+        (Update $a @('-ConfigDir', ('"' + $a.Cfg + '"')) -Env @{ USERPROFILE = $prof }).Code | Should -Be 0
+        $cfgFile = Join-Path $a.Home 'config.json'
+        @((Read-Json $cfgFile).config_dirs.PSObject.Properties).Count | Should -Be 2
+        $before = [IO.File]::ReadAllText($cfgFile)
+        $r = Update $a -Env @{ USERPROFILE = $prof }
+        $r.Code | Should -Be 1
+        $r.Err | Should -Match ([regex]::Escape($a.Cfg))
+        $r.Err | Should -Match ([regex]::Escape($b.Cfg))
+        $r.Err | Should -Match '-ConfigDir'
+        [IO.File]::ReadAllText($cfgFile) | Should -Be $before
+        Test-Path (Join-Path $prof '.claude') | Should -BeFalse
     }
 }
 
