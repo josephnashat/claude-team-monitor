@@ -123,14 +123,43 @@ Good to know:
 - The **Notifications** list on the Overview shows the last 7 days.
 - The cost figure in **Usage this week** is an estimate, not a bill.
 
-## 9. Troubleshooting
+## 9. Switch a session to another account
+
+When a session stops at its account's usage limit, press **Switch** on it in the panel (or **Switch these N** on an account's group) and pick a free account. The list is grouped as **Ready now**, **Needs a sign-in on the PC once**, and **Not available**. The same conversation carries on in a new window, in the same project folder.
+
+- **Auto switch:** if that PC already has the account's login, nobody has to do anything. If not, it automatically asks the developer, like the next option.
+- **Send to developer:** the developer sees a Windows pop-up and a notice in the status line. 30 seconds later the stuck window closes and the conversation reopens in a new window. If needed, Anthropic's normal sign-in appears and the developer signs in once.
+
+Telegram tells you what happens: 🔁 switching, 🔑 waiting for a sign-in, ✅ done, ⚠️ failed (or signed in to the wrong account), ⌛ expired.
+
+**First sign-in per account per PC.** Each account gets its own folder on that PC: `%USERPROFILE%\.claude-accounts\<label>`. The developer signs in there once, then the PC remembers it. The monitor never sees passwords or sign-in codes.
+
+**Update every PC to reporter 1.1.0.** Switching needs it. Run the update command from step 8 in the downloaded `reporter` folder: `powershell -ExecutionPolicy Bypass -File install.ps1` (add `-ConfigDir "<folder>"` if that PC was installed with one). It also sets up the "ClaudeMonitor switch" scheduled task. PCs on an older version show "Update the reporter on this PC".
+
+**Remove an account login from a PC.** Uninstalling never deletes these folders. To remove one, run in PowerShell:
+
+```
+$env:CLAUDE_CONFIG_DIR="$env:USERPROFILE\.claude-accounts\<label>"; claude auth logout
+```
+
+then delete the folder `%USERPROFILE%\.claude-accounts\<label>`.
+
+**Limits:**
+- The old window or tab stays open. The developer should close it, or the two copies drift apart.
+- If Claude asks to approve something, the new window waits for a person.
+- Logins end after a while; then that account needs a sign-in again on that PC.
+- Moving work between seats to keep going past limits is a grey area under Anthropic's terms. Use it knowing that.
+
+The panel's **Help** page explains the same things in short form.
+
+## 10. Troubleshooting
 
 - **The panel does not load or says it cannot reach the database:** free Supabase projects pause after a week without use. Open the Supabase dashboard and press **Restore project**, wait a few minutes, and reload.
 - **"Unidentified account" or a device shows no account:** the Claude account email is not in the list in Setup (or has a typo). Add it, or fix it. Make sure the user is logged in to Claude Code with that account.
 - **Nothing appears for a computer:** read the reporter log at `%LOCALAPPDATA%\ClaudeMonitor\reporter.log`. Errors such as "send failed" usually mean a wrong URL or key, no internet, or a revoked device. Create a new device and re-run the install command.
 - **Login code rejected:** check that your computer clock is correct.
 
-## 10. For developers
+## 11. For developers
 
 - Install: `npm install`
 - Local database (needs Docker): `npx supabase start`, then `npx supabase db reset` (applies migrations and `supabase/seed.sql`, which holds fake `example.com` data only).

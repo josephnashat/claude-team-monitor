@@ -117,9 +117,9 @@ function copyButton(area, status) {
 // ---- Install the reporter (static: links and steps, no data) ----
 const REPO_URL = 'https://github.com/josephnashat/claude-team-monitor';
 const ZIP_URL = `${REPO_URL}/archive/refs/heads/main.zip`;
-const UPDATE_COMMAND = 'powershell -ExecutionPolicy Bypass -File install.ps1';
+export const UPDATE_COMMAND = 'powershell -ExecutionPolicy Bypass -File install.ps1';
 
-function commandBox(label, text) {
+export function commandBox(label, text) {
   const area = h('textarea', { readonly: true, rows: 2, 'aria-label': label }, text);
   const status = h('small', { role: 'status' });
   return h('div', null, area, h('div', { class: 'actions' }, copyButton(area, status), status));
@@ -143,7 +143,7 @@ function installSection() {
       h('li', null, 'Run this command. It reuses the saved settings, so no device token is needed:'),
       ),
     commandBox('Update command', UPDATE_COMMAND),
-    h('p', { class: 'muted' }, 'If that computer was installed with -ConfigDir, add -ConfigDir "<folder>". Then restart Claude Code.'));
+    h('p', { class: 'muted' }, 'If that computer was installed with -ConfigDir, add -ConfigDir "<folder>". Then restart Claude Code. Updating to reporter 1.1.0 also turns on account switching for that computer.'));
 }
 
 let issued = null; // plain token; held in memory only while this page is open
