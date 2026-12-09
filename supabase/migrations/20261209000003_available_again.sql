@@ -64,5 +64,6 @@ end $$;
 
 revoke execute on function public.notify_available_again(timestamptz) from public, anon, authenticated;
 
-select cron.schedule('available-again', '*/5 * * * *',
-  'select notify_available_again(); select prune_activity();');
+-- Two jobs, so a failing alert run can never stop the activity prune (and vice versa).
+select cron.schedule('available-again', '*/5 * * * *', 'select notify_available_again()');
+select cron.schedule('prune-activity', '7 * * * *', 'select prune_activity()');

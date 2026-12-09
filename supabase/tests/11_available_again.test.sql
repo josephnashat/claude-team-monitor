@@ -2,7 +2,7 @@ begin;
 create extension if not exists pgtap;
 \ir support/helpers.inc
 
-select plan(20);
+select plan(22);
 
 select tests.make_account('Alpha', 'alpha@example.test', 'main') as a1 \gset
 select tests.make_account('Beta', 'beta@example.test', 'main') as a2 \gset
@@ -138,6 +138,10 @@ select throws_ok($q$select notify_available_again()$q$, '42501', null, 'internal
 reset role;
 
 select is((select count(*)::int from cron.job where jobname = 'available-again'), 1, 'cron_job_exists');
+select is((select command from cron.job where jobname = 'available-again'), 'select notify_available_again()',
+  'cron_prune_independent: available-again job only sends alerts');
+select is((select count(*)::int from cron.job where jobname = 'prune-activity' and command = 'select prune_activity()'), 1,
+  'cron_prune_independent: prune_activity has its own job, so a failing alert run cannot skip it');
 
 select * from finish();
 rollback;
