@@ -158,9 +158,15 @@ export function insightCards(rows, ins) {
 
 export function fmtTokens(n) {
   const v = Number(n) || 0;
-  const unit = (x, s) => `${round1(x)}${s}`.replace(/\.0(?=[KM]$)/, '');
-  if (v >= 1e6) return unit(v / 1e6, 'M');
-  if (v >= 1e3) return unit(v / 1e3, 'K');
+  const tiers = [[1e9, 'B'], [1e6, 'M'], [1e3, 'K']];
+  for (let i = 0; i < tiers.length; i++) {
+    const [size, suffix] = tiers[i];
+    if (v < size) continue;
+    const r = round1(v / size);
+    // Rounding can reach the next tier (999_999 -> 1000K): promote it.
+    if (r >= 1000 && i > 0) { const [s2, x2] = tiers[i - 1]; return `${round1(v / s2)}${x2}`.replace(/\.0(?=[KMB]$)/, ''); }
+    return `${r}${suffix}`.replace(/\.0(?=[KMB]$)/, '');
+  }
   return String(Math.round(v));
 }
 

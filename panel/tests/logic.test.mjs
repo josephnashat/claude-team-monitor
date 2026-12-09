@@ -145,6 +145,12 @@ test('fmtTokens abbreviates', () => {
   assert.equal(fmtTokens(1_250_000), '1.3M');
   assert.equal(fmtTokens('2500'), '2.5K');
   assert.equal(fmtTokens(null), '0');
+  assert.equal(fmtTokens(999_999), '1M');
+  assert.equal(fmtTokens(999_950), '1M');
+  assert.equal(fmtTokens(999_949), '999.9K');
+  assert.equal(fmtTokens(999_950_000), '1B');
+  assert.equal(fmtTokens(1_200_000_000), '1.2B');
+  assert.equal(fmtTokens(999_999_999), '1B');
 });
 
 test('insightCards counts working, backups and deltas', () => {
