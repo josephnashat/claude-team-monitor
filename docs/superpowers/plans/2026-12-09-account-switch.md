@@ -198,9 +198,11 @@
 - [ ] **Step 1:** `node --check` each changed module and `npm run test:panel` green (no DOM harness, per earlier ruling); then serve `panel/` locally (`npx.cmd http-server panel -p 8080` or `python -m http.server`) and confirm the modules load without console errors on the login page.
 - [ ] **Step 2:** Commit `feat(panel): switch picker and status`.
 
-### Task 9: Docs
+### Task 9: Docs and in-dashboard help
 
 **Files:**
 - Modify: `README.md` (new section "Switch a session to another account": what Auto and Send to developer do; the first sign-in per account per PC and the `.claude-accounts\<label>` folders; how to remove one (`$env:CLAUDE_CONFIG_DIR=...; claude auth logout`, then delete the folder); limits: old window/tab stays, approvals wait for a person, logins end; the Terms grey-area note; update all PCs to reporter 1.1.0 with the update command), `panel/js/setup.js` install box unchanged except mention that updating enables switching.
 
-- [ ] **Step 1:** Write the section; check every command against the code. **Step 2:** Commit `docs: account switch`.
+- Create: `panel/js/help.js` (`renderHelp(main)`, static content built with `h()`), route `#/help` and a `Help` nav link (follow how `app.js` routes Setup/Demand). Sections, in plain simple English: "Install on a new PC" (points to Setup > Install the reporter), "Update a PC" (the update command with Copy), "Switch a stuck session" (Auto switch vs Send to developer, first sign-in per account per PC, what the developer sees, what the Telegram messages mean), "Notify Joe from Claude Code" (`/notify-joe` usage with and without a condition), "Warnings and how to clear them", "Remove an account login from a PC".
+
+- [ ] **Step 1:** Write the README section and the Help page; check every command against the code; `node --check` + `npm run test:panel`. **Step 2:** Commit `docs: account switch and dashboard help`.
