@@ -262,6 +262,83 @@ function Save-SessionAccount {
     try { $st | ConvertTo-Json -Compress | Set-Content -LiteralPath $file -Encoding UTF8 } catch { }
 }
 
+function Get-ProcessInfo {
+    # Default process lookup: one Win32_Process row (Name, ParentProcessId, CreationDate) or $null.
+    param([Parameter(Mandatory)][int]$ProcId)
+    return Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId=" + $ProcId) -ErrorAction Stop
+}
+
+function ConvertTo-ProcessStart {
+    param($Created)
+    if ($Created -isnot [datetime]) { return $null }
+    return $Created.ToUniversalTime().ToString('o')
+}
+
+function Find-ClaudeProcess {
+    # Walks up from the hook's PowerShell to the Claude Code process (claude.exe, or node.exe for
+    # npm installs). Returns @{ pid; started } or $null. -GetProcess takes a pid (param $ProcId).
+    param([int]$StartPid = $PID, [scriptblock]$GetProcess = { param($ProcId) Get-ProcessInfo -ProcId $ProcId })
+    try {
+        $cur = $StartPid
+        for ($i = 0; $i -lt 6 -and $cur -gt 0; $i++) {
+            $p = & $GetProcess $cur
+            if (-not $p) { return $null }
+            if ($p.Name -in 'claude.exe', 'node.exe') {
+                $started = ConvertTo-ProcessStart $p.CreationDate
+                if (-not $started) { return $null }
+                return @{ pid = [int]$cur; started = $started }
+            }
+            $cur = [int]$p.ParentProcessId
+        }
+    } catch { }
+    return $null
+}
+
+function Save-SessionProcess {
+    param([Parameter(Mandatory)][string]$SessionId, [Parameter(Mandatory)][hashtable]$Process)
+    $file = Get-SessionStateFile $SessionId
+    $st = Read-SessionState $file
+    $st['process_pid'] = [int]$Process.pid
+    $st['process_started'] = [string]$Process.started
+    try { $st | ConvertTo-Json -Compress | Set-Content -LiteralPath $file -Encoding UTF8 } catch { }
+}
+
+function Get-SessionProcess {
+    param([Parameter(Mandatory)][string]$SessionId)
+    $st = Read-SessionState (Get-SessionStateFile $SessionId)
+    if (-not $st['process_pid'] -or -not $st['process_started']) { return $null }
+    return @{ pid = [int]$st['process_pid']; started = [string]$st['process_started'] }
+}
+
+function Stop-SessionProcess {
+    # Stops the session's Claude Code process, but only if the PID still belongs to the process that
+    # was recorded (same creation time): a reused PID is never touched. Returns 'stopped'|'not_running'.
+    param(
+        [Parameter(Mandatory)][string]$SessionId,
+        [scriptblock]$GetProcess = { param($ProcId) Get-ProcessInfo -ProcId $ProcId },
+        [scriptblock]$Stop = { param($ProcId) Stop-Process -Id $ProcId -Force -ErrorAction Stop },
+        [int]$WaitSeconds = 10
+    )
+    $saved = Get-SessionProcess -SessionId $SessionId
+    if (-not $saved) { return 'not_running' }
+    $isSame = {
+        try {
+            $p = & $GetProcess $saved.pid
+            if (-not $p) { return $false }
+            $now = ConvertTo-ProcessStart $p.CreationDate
+            if (-not $now) { return $false }
+            $a = [datetime]::Parse($now, $null, [Globalization.DateTimeStyles]::RoundtripKind)
+            $b = [datetime]::Parse($saved.started, $null, [Globalization.DateTimeStyles]::RoundtripKind)
+            return ($a.ToUniversalTime().Ticks -eq $b.ToUniversalTime().Ticks)
+        } catch { return $false }
+    }
+    if (-not (& $isSame)) { return 'not_running' }
+    try { & $Stop $saved.pid } catch { }
+    $deadline = (Get-Date).AddSeconds($WaitSeconds)
+    while ((Get-Date) -lt $deadline -and (& $isSame)) { Start-Sleep -Milliseconds 200 }
+    return 'stopped'
+}
+
 function Get-SessionAccount {
     param([Parameter(Mandatory)][string]$SessionId)
     $st = Read-SessionState (Get-SessionStateFile $SessionId)
@@ -360,7 +437,7 @@ function Test-ShouldSend {
         try {
             $prev = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
             # Keep the remembered session account (see Save-SessionAccount).
-            foreach ($k in 'account_email', 'account_uuid') { $v = Get-Prop $prev @($k); if ($v) { $cur[$k] = $v } }
+            foreach ($k in 'account_email', 'account_uuid', 'process_pid', 'process_started') { $v = Get-Prop $prev @($k); if ($v) { $cur[$k] = $v } }
             $last = [datetime]::Parse((Get-Prop $prev @('sent')), $null, [Globalization.DateTimeStyles]::RoundtripKind)
             $send = (($Now - $last).TotalSeconds -ge 300)
             if (-not $send) {
@@ -438,4 +515,4 @@ function Invoke-ReportCall {
         -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)))
 }
 
-Export-ModuleMember -Function Save-SessionAccount, Get-SessionAccount, Get-ConfigDirKey, Get-ConfigDirEntries, Resolve-ClaudeConfigDir, Get-PreviousStatusline, Get-Prop, Invoke-ReportCall, Get-ClaudeAccount, Get-GitBranch, Get-DeviceContext, New-ReportPayload, Test-ShouldSend, Write-ReporterLog, Get-ReporterHome, Read-ReporterConfig, Read-StdinJson, Add-ReportToOutbox
+Export-ModuleMember -Function Find-ClaudeProcess, Save-SessionProcess, Get-SessionProcess, Stop-SessionProcess, Save-SessionAccount, Get-SessionAccount, Get-ConfigDirKey, Get-ConfigDirEntries, Resolve-ClaudeConfigDir, Get-PreviousStatusline, Get-Prop, Invoke-ReportCall, Get-ClaudeAccount, Get-GitBranch, Get-DeviceContext, New-ReportPayload, Test-ShouldSend, Write-ReporterLog, Get-ReporterHome, Read-ReporterConfig, Read-StdinJson, Add-ReportToOutbox

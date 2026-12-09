@@ -29,6 +29,11 @@ try {
                 $acct = Get-SessionAccount -SessionId $sid
             }
         }
+        if ($sid -and ($Event -eq 'session_start' -or ($Event -eq 'prompt' -and -not (Get-SessionProcess -SessionId $sid)))) {
+            # Remember which Claude Code process owns this session (for the account switch).
+            $proc = Find-ClaudeProcess
+            if ($proc) { Save-SessionProcess -SessionId $sid -Process $proc }
+        }
         $payload = New-ReportPayload -Event $Event -HookInput $in -Account $acct -Device (Get-DeviceContext) -Reason $reason
         Add-ReportToOutbox -Payload $payload
     }
