@@ -36,6 +36,12 @@ try {
         }
         $payload = New-ReportPayload -Event $Event -HookInput $in -Account $acct -Device (Get-DeviceContext) -Reason $reason
         Add-ReportToOutbox -Payload $payload
+        if ($Event -eq 'stop' -and $sid) {
+            # The first turn after a prompt reopened this session: send Claude's answer.
+            # Only the error type is logged: a message could quote transcript text.
+            try { Add-PromptAnswerToOutbox -SessionId $sid -TranscriptPath ([string](Get-Prop $in @('transcript_path'))) }
+            catch { Write-ReporterLog ("hook: prompt answer failed: " + $_.Exception.GetType().Name) }
+        }
     }
 } catch {
     Write-ReporterLog ("hook error: " + $_.Exception.Message)
