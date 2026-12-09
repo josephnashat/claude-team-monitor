@@ -64,3 +64,16 @@ Table vs. column layout for prompt data; exact dialog layout; how the stop hook 
 - The developer's window is replaced when Joe sends a prompt (they get the 30 s notice).
 - If the session needs a tool approval during that turn, it waits for a person, and the answer arrives only after that.
 - Answers are the final text of the turn, not the whole work log.
+
+## Addendum (owner-approved 2026-12-10): outdated badge and approved auto-update
+
+### Outdated badge
+Any device whose reporter_version is below the latest released version shows an `Update the reporter` badge next to its name on the Overview and in Setup.
+
+### Auto-update, only for versions Joe publishes
+- **Why:** updating 12 PCs by hand is too much; but automatic code updates are a takeover risk if the GitHub account is ever compromised. So a PC installs only a version Joe has published in the dashboard, with the SHA-256 fingerprint of its download; breaking it needs GitHub **and** the TOTP-protected dashboard.
+- **Release:** a helper script `tools/release-reporter.ps1 -Version x.y.z` (run by Joe or Claude on Joe's PC) checks the version in `reporter/ClaudeMonitor.psm1` matches, creates and pushes git tag `reporter-v<version>`, downloads `https://github.com/josephnashat/claude-team-monitor/archive/refs/tags/reporter-v<version>.zip`, prints its SHA-256.
+- **Publish:** Setup → "Reporter updates" card: shows the published version and each device's version; a form takes version + SHA-256 and calls admin RPC `publish_reporter_release(p_version, p_sha256)` (version `^\d+\.\d+\.\d+$`, sha256 64 hex). One row table `reporter_release`.
+- **PC side:** `next_switch` also returns `"update":{"version","sha256"}` when the device's reporter_version is lower than the published one. The URL is never taken from the server: the PC builds it from its fixed repo constant and the validated version. The switch task (every minute) then: skips if an attempt for that version failed in the last hour; downloads to a temp folder; checks SHA-256 (mismatch → report `hash_mismatch`, nothing installed); extracts; checks the extracted `reporter/ClaudeMonitor.psm1` declares that version (else `version_mismatch`); runs the extracted `install.ps1 -Silent -SkipTestCall` in update mode once per installed normal folder (`-ConfigDir` each) ; reports the result with device RPC `update_result(p_token, p_version, p_status, p_reason)` (status ok|failed, reasons hash_mismatch|version_mismatch|download_failed|install_failed). Telegram: `⬆️ <device> updated the reporter to <version>` / `⚠️ <device>: reporter update to <version> failed (<reason>)`.
+- Auto-update ships in reporter 1.2.0; every PC needs one manual update to 1.2.0, after that updates are automatic once published.
+- Anti-goals: the PC never runs downloaded code whose hash does not match the published one; never takes a URL, path or command from the server; never updates to a lower or equal version.

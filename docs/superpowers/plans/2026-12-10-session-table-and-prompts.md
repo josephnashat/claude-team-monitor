@@ -107,9 +107,45 @@
 
 - [ ] **Step 1:** `node --check` on changed modules, `npm run test:panel` green; serve `panel/` locally and confirm modules import without console errors. **Step 2:** Commit `feat(panel): session table with multi-select and prompts`.
 
-### Task 6: Docs and Help
+### Task 6: Database — published reporter release
 
 **Files:**
-- Modify: `README.md` (section 9 gains "Send a prompt"; update note: reporter 1.2.0 for prompts; privacy note: prompt and answer kept 7 days, nothing else), `panel/js/help.js` (same, plain English)
+- Create: `supabase/migrations/20261210000004_reporter_release.sql`
+- Test: `supabase/tests/16_reporter_release.test.sql`
+
+**Interfaces:**
+- Table `reporter_release(id int primary key check (id = 1), version text not null, sha256 text not null, published_at timestamptz not null, published_by uuid)`; RLS admin select.
+- Admin RPC `publish_reporter_release(p_version text, p_sha256 text) returns void`: version `^[0-9]+\.[0-9]+\.[0-9]+$`, sha256 `^[0-9a-f]{64}$` (lower-case it first) else 22023 `bad version` / `bad sha256`; upsert row 1.
+- `next_switch` (create or replace): adds `"update":{"version","sha256"}` when a release exists and `not version_at_least(device.reporter_version, release.version)`; otherwise no `update` key.
+- Device RPC `update_result(p_token text, p_version text, p_status text, p_reason text) returns text` → ok | bad_token | bad_payload | rate_limited (shared 60/h): status ok|failed; reason null for ok, else one of hash_mismatch, version_mismatch, download_failed, install_failed; queues alert key `update:<device id>:<version>:<status>` (dedup) with the exact texts `⬆️ <device> updated the reporter to <version>` / `⚠️ <device>: reporter update to <version> failed (<reason>)`.
+
+- [ ] **Step 1: Failing tests:** publish validates and upserts; anon/aal1 refused; next_switch carries update only for older devices; update_result statuses/reasons, alert texts, other-device isolation, rate limit. **Step 2:** fail. **Step 3:** implement. **Step 4:** pass. **Step 5:** Commit `feat(db): published reporter release`.
+
+### Task 7: Reporter — approved self-update and release script
+
+**Files:**
+- Create: `reporter/Update.psm1`, `tools/release-reporter.ps1`
+- Modify: `reporter/Switch.psm1` (`Invoke-SwitchPoll` calls the updater after requests), `reporter/install.ps1` (copy Update.psm1)
+- Test: `reporter/tests/Update.Tests.ps1`
+
+**Interfaces:**
+- `$script:RepoZipBase = 'https://github.com/josephnashat/claude-team-monitor/archive/refs/tags/reporter-v'` (constant; URL = base + version + '.zip').
+- `Invoke-ReporterUpdate -Offer <obj> [-Download] [-Hash] [-Extract] [-RunInstall] [-Call] [-Now]`: validates version regex and sha256 regex; only if offer version > own `$script:ReporterVersion`; skips when `state\update.json` records a failed attempt for that version within 60 min; downloads to a temp dir; SHA-256 compare (case-insensitive) → else result failed/hash_mismatch; extracts; the extracted `*/reporter/ClaudeMonitor.psm1` must contain `$script:ReporterVersion = '<version>'` → else version_mismatch; runs the extracted `install.ps1 -Silent -SkipTestCall [-ConfigDir <d>]` once per installed normal folder (Get-NormalFolders) via `powershell -NoProfile -ExecutionPolicy Bypass -File`, waiting for exit; any non-zero exit → install_failed; reports via `update_result`; records attempts in state\update.json; cleans the temp dir. Logs carry version and result only.
+- `tools/release-reporter.ps1 -Version x.y.z`: checks the version in reporter/ClaudeMonitor.psm1 equals -Version and the working tree is clean; `git tag reporter-v<v>`; `git push origin reporter-v<v>`; downloads the tag zip (retry for up to 60 s); prints `Version: <v>` and `SHA-256: <hex>` for the Publish form. Not run by tests (document a dry-run `-NoPush` that skips tag/push and hashes a given local zip for testing).
+
+- [ ] **Step 1: Failing tests** (all side effects injected): no offer → nothing; lower/equal version → nothing; bad regex → nothing; hash mismatch → failed/hash_mismatch, install never run; version mismatch → failed/version_mismatch; two normal folders → install run twice with each -ConfigDir; install exit 1 → install_failed; failed attempt within the hour → skipped; success → ok reported, temp cleaned; URL built only from the constant + version. **Step 2:** fail. **Step 3:** implement. **Step 4:** pass. **Step 5:** Commit `feat(reporter): approved self-update`.
+
+### Task 8: Panel — publish card and outdated badges
+
+**Files:**
+- Modify: `panel/js/setup.js` (card "Reporter updates": published version + when; table of devices with version and `Update the reporter` badge when older; form version + SHA-256 → `publish_reporter_release`, with the two-step instruction text "1. Run tools/release-reporter.ps1 -Version x.y.z on the PC with the code. 2. Paste the version and SHA-256 here."), `panel/js/overview.js` (badge next to the device name when older than the published version, falling back to `1.2.0` when none is published), `panel/js/logic.js` + test (`needsUpdate(deviceVersion, latest) -> boolean`)
+
+- [ ] **Step 1:** failing node test for needsUpdate; implement; `node --check`; `npm run test:panel`; local import check. **Step 2:** Commit `feat(panel): reporter updates card and outdated badges`.
+
+### Task 9: Docs and Help
+
+
+**Files:**
+- Modify: `README.md` (section 9 gains "Send a prompt"; update note: reporter 1.2.0 for prompts and auto-update; privacy note: prompt and answer kept 7 days, nothing else; new section "Publish a reporter update" with the release script and the Publish form, and why updates need Joe's approval), `panel/js/help.js` (same, plain English)
 
 - [ ] **Step 1:** write; check names/texts against code; `node --check`, `npm run test:panel`. **Step 2:** Commit `docs: session table and prompts`.
