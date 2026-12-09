@@ -383,8 +383,10 @@ function Start-ResumeWindow {
     # claude.ps1 also runs under a Restricted policy). Windows PowerShell 5.1 joins -ArgumentList
     # with spaces and no quoting, so the script goes in one double-quoted argument (it holds no
     # double quotes: paths cannot, the session id is hex and the prompt is fixed).
-    param([Parameter(Mandatory)][string]$Cwd, [Parameter(Mandatory)][string]$Script)
-    Start-Process powershell -WorkingDirectory $Cwd -ArgumentList '-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ('"' + $Script + '"') | Out-Null
+    # The window starts in USERPROFILE: Windows PowerShell 5.1 reads -WorkingDirectory as a wildcard
+    # path (a cwd with [ or ] fails); the script itself goes to Cwd with Set-Location -LiteralPath.
+    param([string]$Cwd, [Parameter(Mandatory)][string]$Script)
+    Start-Process powershell -WorkingDirectory $env:USERPROFILE -ArgumentList '-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ('"' + $Script + '"') | Out-Null
 }
 
 function Show-SwitchToast {

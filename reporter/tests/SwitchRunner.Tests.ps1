@@ -299,13 +299,22 @@ Describe 'Invoke-Switch' {
 }
 
 Describe 'Start-ResumeWindow' {
-    It 'opens a visible powershell in the cwd with the script as one quoted -Command argument' {
+    It 'opens a visible powershell in USERPROFILE with the script (which goes to the cwd) as one quoted -Command argument' {
+        # Windows PowerShell 5.1 reads -WorkingDirectory as a wildcard path: a cwd with [ or ] fails there.
         Mock Start-Process -ModuleName Switch { }
-        & (Get-Module Switch) { Start-ResumeWindow -Cwd 'C:\a b' -Script "Set-Location -LiteralPath 'C:\a b'; claude" }
+        & (Get-Module Switch) { Start-ResumeWindow -Cwd 'C:\a [b]' -Script "Set-Location -LiteralPath 'C:\a [b]'; claude" }
         Should -Invoke Start-Process -ModuleName Switch -Times 1 -Exactly -ParameterFilter {
-            $FilePath -eq 'powershell' -and $WorkingDirectory -eq 'C:\a b' -and
-            (($ArgumentList -join '|') -eq ('-NoExit|-NoProfile|-ExecutionPolicy|Bypass|-Command|"Set-Location -LiteralPath ''C:\a b''; claude"'))
+            $FilePath -eq 'powershell' -and $WorkingDirectory -eq $env:USERPROFILE -and
+            (($ArgumentList -join '|') -eq ('-NoExit|-NoProfile|-ExecutionPolicy|Bypass|-Command|"Set-Location -LiteralPath ''C:\a [b]''; claude"'))
         }
+    }
+    It 'a cwd with brackets reaches the launch script as a literal path' {
+        $odd = Join-Path $script:up 'proj [v2]'
+        New-Item -ItemType Directory -Path $odd -Force | Out-Null
+        Write-Utf8 $script:transcript ('{"type":"user","cwd":' + ($odd | ConvertTo-Json) + '}')
+        Invoke-TestSwitch (New-Request) @{}
+        (Get-Result).body.p_status | Should -Be 'needs_sign_in'
+        $script:launches[0].script | Should -Match ([regex]::Escape("Set-Location -LiteralPath '" + $odd + "'"))
     }
 }
 
