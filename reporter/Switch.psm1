@@ -4,6 +4,7 @@ Set-StrictMode -Version Latest
 # never reads .credentials.json and learns login state only from `claude auth status --text`.
 
 Import-Module (Join-Path $PSScriptRoot 'ClaudeMonitor.psm1')
+Import-Module (Join-Path $PSScriptRoot 'Update.psm1')
 
 $script:SyncItems = @('settings.json', 'CLAUDE.md', 'commands', 'agents', 'skills')
 
@@ -690,7 +691,8 @@ function Test-LoginReportDue {
 function Invoke-SwitchPoll {
     # One run of the scheduled task: fetch this PC's switch and prompt requests (one warning and
     # wait for the whole batch), run them in order, and report
-    # sign-ins when the server asks (at most hourly) and once after any switch. Never throws.
+    # sign-ins when the server asks (at most hourly) and once after any switch. Then, when the
+    # server offers a reporter version Joe published, the approved self-update runs. Never throws.
     param(
         [scriptblock]$Call = { param($Rpc, $Body) Invoke-DeviceRpc -Rpc $Rpc -Body $Body },
         [datetime]$Now = (Get-Date),
@@ -698,7 +700,8 @@ function Invoke-SwitchPoll {
         [scriptblock]$Launch = { param($Cwd, $Script) Start-ResumeWindow -Cwd $Cwd -Script $Script },
         [scriptblock]$Notify = { param($Title, $Body) Show-SwitchToast -Title $Title -Body $Body },
         [scriptblock]$Sleep = { param($Seconds) Start-Sleep -Seconds $Seconds },
-        [scriptblock]$Stop = { param($SessionId) Stop-SessionProcess -SessionId $SessionId }
+        [scriptblock]$Stop = { param($SessionId) Stop-SessionProcess -SessionId $SessionId },
+        [scriptblock]$Update = { param($Offer, $Call) Invoke-ReporterUpdate -Offer $Offer -Call $Call -Folders (Get-NormalFolders) }
     )
     try {
         try { $r = & $Call 'next_switch' @{} } catch { Write-ReporterLog ('switch poll: ' + $_.Exception.GetType().Name); return }
@@ -708,12 +711,15 @@ function Invoke-SwitchPoll {
             Send-LoginReport -Call $Call -Run $Run -Now $Now
         }
         $requests = @(Get-Prop $r @('requests') | Where-Object { $null -ne $_ })
-        if ($requests.Count -eq 0) { return }
-        # Plan every request, warn the developer once for the whole batch, then run them in order.
-        $plans = @($requests | ForEach-Object { New-SwitchPlan -Request $_ -Run $Run } | Where-Object { $null -ne $_ })
-        Invoke-SwitchWarning -Plans $plans -Notify $Notify -Sleep $Sleep -Now $Now
-        foreach ($plan in $plans) { Complete-Switch -Plan $plan -Call $Call -Launch $Launch -Stop $Stop }
-        Send-LoginReport -Call $Call -Run $Run -Now $Now
+        if ($requests.Count -gt 0) {
+            # Plan every request, warn the developer once for the whole batch, then run them in order.
+            $plans = @($requests | ForEach-Object { New-SwitchPlan -Request $_ -Run $Run } | Where-Object { $null -ne $_ })
+            Invoke-SwitchWarning -Plans $plans -Notify $Notify -Sleep $Sleep -Now $Now
+            foreach ($plan in $plans) { Complete-Switch -Plan $plan -Call $Call -Launch $Launch -Stop $Stop }
+            Send-LoginReport -Call $Call -Run $Run -Now $Now
+        }
+        $offer = Get-Prop $r @('update')
+        if ($null -ne $offer) { & $Update $offer $Call }
     } catch {
         try { Write-ReporterLog ('switch poll error: ' + $_.Exception.GetType().Name) } catch { }
     }
