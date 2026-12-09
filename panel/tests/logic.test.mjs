@@ -1,7 +1,7 @@
 process.env.TZ = 'UTC';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView } from '../js/logic.js';
+import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult } from '../js/logic.js';
 
 const now = new Date('2026-12-08T12:00:00Z');
 const minAgo = (m) => new Date(now.getTime() - m * 60000).toISOString();
@@ -129,4 +129,117 @@ test('demandView picks the period and sorts counts', () => {
   assert.equal(v90.total, 1303);
   assert.equal(v90.weeks.get('2026-10-05'), 100);
   assert.deepEqual(demandView(null, 30), { total: 0, devices: [], accounts: [], weeks: new Map() });
+});
+
+test('slotRuns merges consecutive slots', () => {
+  assert.deepEqual(slotRuns([3, 4, 5, 9]), [[3, 3], [9, 1]]);
+  assert.deepEqual(slotRuns([]), []);
+  assert.deepEqual(slotRuns(null), []);
+  assert.deepEqual(slotRuns([0, 1, 95]), [[0, 2], [95, 1]]);
+});
+
+test('fmtTokens abbreviates', () => {
+  assert.equal(fmtTokens(950), '950');
+  assert.equal(fmtTokens(12_300), '12.3K');
+  assert.equal(fmtTokens(41_000_000), '41M');
+  assert.equal(fmtTokens(1_250_000), '1.3M');
+  assert.equal(fmtTokens('2500'), '2.5K');
+  assert.equal(fmtTokens(null), '0');
+  assert.equal(fmtTokens(999_999), '1M');
+  assert.equal(fmtTokens(999_950), '1M');
+  assert.equal(fmtTokens(999_949), '999.9K');
+  assert.equal(fmtTokens(999_950_000), '1B');
+  assert.equal(fmtTokens(1_200_000_000), '1.2B');
+  assert.equal(fmtTokens(999_999_999), '1B');
+});
+
+test('insightCards counts working, backups and deltas', () => {
+  const rows = [
+    { a: { kind: 'main', state: 'in_use', current_device_id: 'd1' }, state: 'working' },
+    { a: { kind: 'backup', state: 'in_use', current_device_id: 'd1' }, state: 'working' },
+    { a: { kind: 'main', state: 'in_use', current_device_id: 'd2' }, state: 'working' },
+    { a: { kind: 'backup', state: 'free', current_device_id: null }, state: 'offline' },
+    { a: { kind: 'backup', state: 'possibly_free', current_device_id: null }, state: 'idle' },
+    { a: { kind: 'main', state: 'in_use', current_device_id: 'd3' }, state: 'idle' },
+  ];
+  const ins = { limits_week: 5, limits_last_week: 2, tokens_week: '41000000', cost_week: '12.5' };
+  assert.deepEqual(insightCards(rows, ins), {
+    workingAccounts: 3, workingDevices: 2, backupsFree: 1, backupsTotal: 3,
+    limitsWeek: 5, limitsDelta: 3, tokensWeek: 41000000, costWeek: 12.5,
+  });
+});
+
+test('insightCards tolerates missing insights', () => {
+  assert.deepEqual(insightCards([], null), {
+    workingAccounts: 0, workingDevices: 0, backupsFree: 0, backupsTotal: 0,
+    limitsWeek: 0, limitsDelta: 0, tokensWeek: 0, costWeek: 0,
+  });
+  assert.equal(insightCards(null, undefined).workingAccounts, 0);
+});
+
+test('visibleWarnings hides dismissed warnings until the fingerprint changes', () => {
+  const w = { deviceId: 'd1', kind: 'quiet', fingerprint: 'fp1', text: 'x' };
+  const other = { deviceId: 'd2', kind: 'quiet', fingerprint: 'fp1', text: 'y' };
+  const dis = [{ device_id: 'd1', kind: 'quiet', fingerprint: 'fp1', dismissed_at: 't' }];
+  assert.deepEqual(visibleWarnings([w, other], dis), [other]);
+  assert.deepEqual(visibleWarnings([{ ...w, fingerprint: 'fp2' }], dis).length, 1);
+  assert.deepEqual(visibleWarnings([{ ...w, kind: 'outdated' }], dis).length, 1);
+  assert.deepEqual(visibleWarnings([w], null), [w]);
+  assert.deepEqual(visibleWarnings(null, dis), []);
+  assert.equal(warningKey(w), warningKey({ ...w, text: 'changed' }));
+  assert.notEqual(warningKey(w), warningKey({ ...w, fingerprint: 'fp2' }));
+});
+
+test('slotTime: slot boundaries', () => {
+  assert.equal(slotTime(0), '00:00');
+  assert.equal(slotTime(37), '09:15');
+  assert.equal(slotTime(96), '24:00');
+  assert.equal(slotTime(200), '24:00');
+});
+
+test('dayLabel: no time-zone shift, bad input passes through', () => {
+  assert.equal(dayLabel('2026-12-09'), '9 Dec');
+  assert.equal(dayLabel('2026-01-01'), '1 Jan');
+  assert.equal(dayLabel('junk'), 'junk');
+});
+
+test('fmtHours: numeric strings and one decimal', () => {
+  assert.equal(fmtHours('3.50'), '3.5 h');
+  assert.equal(fmtHours(2), '2 h');
+  assert.equal(fmtHours(null), '0 h');
+});
+
+test('deltaText: up, down, same', () => {
+  assert.equal(deltaText(2), '▲2 vs last week');
+  assert.equal(deltaText(-3), '▼3 vs last week');
+  assert.equal(deltaText(0), 'same as last week');
+});
+
+test('notificationItems: joins names, falls back for unknown ids and null fields', () => {
+  const out = notificationItems(
+    [{ id: 1, created_at: 'x', device_id: 'd1', account_id: 'a1', project: null, text: 'hi\nthere', condition: null },
+     { id: 2, created_at: 'y', device_id: 'gone', account_id: 'nope', project: 'p', text: null, condition: 'tests pass' }],
+    [{ id: 'd1', name: 'PC-1' }], [{ id: 'a1', label: 'Main A' }]);
+  assert.deepEqual(out[0], { id: 1, createdAt: 'x', who: 'PC-1 · Main A', project: '', text: 'hi\nthere', condition: '' });
+  assert.equal(out[1].who, 'unknown device · unknown account');
+  assert.equal(out[1].text, '');
+  assert.equal(out[1].condition, 'tests pass');
+  assert.deepEqual(notificationItems(null, [], []), []);
+});
+
+test('optionalResult: a slow optional query times out on its own as { data: null, error }', async () => {
+  const never = new Promise(() => {});
+  const r = await optionalResult(never, 20);
+  assert.equal(r.data, null);
+  assert.match(r.error.message, /timed out/);
+});
+
+test('optionalResult: a rejected query becomes { data: null, error }, a result passes through', async () => {
+  const r = await optionalResult(Promise.reject(new Error('boom')), 1000);
+  assert.equal(r.data, null);
+  assert.equal(r.error.message, 'boom');
+  const ok = { data: [1], error: null };
+  assert.deepEqual(await optionalResult(Promise.resolve(ok), 1000), ok);
+  // Supabase query builders are thenables, not promises.
+  assert.deepEqual(await optionalResult({ then: (res) => res(ok) }, 1000), ok);
 });

@@ -126,3 +126,104 @@ export function demandView(rows, days) {
     weeks: new Map(pick('week')),
   };
 }
+
+// Merge ascending slot numbers into [start, length] runs.
+export function slotRuns(slots) {
+  const runs = [];
+  for (const s of slots || []) {
+    const last = runs[runs.length - 1];
+    if (last && last[0] + last[1] === s) last[1] += 1;
+    else runs.push([s, 1]);
+  }
+  return runs;
+}
+
+// Overview stat cards. `ins` (overview_insights JSON) may be null when the RPC failed.
+export function insightCards(rows, ins) {
+  const list = rows || [];
+  const working = list.filter((r) => r.state === 'working');
+  const backups = list.filter((r) => r.a?.kind === 'backup');
+  const limitsWeek = Number(ins?.limits_week) || 0;
+  return {
+    workingAccounts: working.length,
+    workingDevices: new Set(working.map((r) => r.a?.current_device_id).filter((d) => d != null)).size,
+    backupsFree: backups.filter((r) => r.a.state === 'free').length,
+    backupsTotal: backups.length,
+    limitsWeek,
+    limitsDelta: limitsWeek - (Number(ins?.limits_last_week) || 0),
+    tokensWeek: Number(ins?.tokens_week) || 0,
+    costWeek: Number(ins?.cost_week) || 0,
+  };
+}
+
+export function fmtTokens(n) {
+  const v = Number(n) || 0;
+  const tiers = [[1e9, 'B'], [1e6, 'M'], [1e3, 'K']];
+  for (let i = 0; i < tiers.length; i++) {
+    const [size, suffix] = tiers[i];
+    if (v < size) continue;
+    const r = round1(v / size);
+    // Rounding can reach the next tier (999_999 -> 1000K): promote it.
+    if (r >= 1000 && i > 0) { const [s2, x2] = tiers[i - 1]; return `${round1(v / s2)}${x2}`.replace(/\.0(?=[KMB]$)/, ''); }
+    return `${r}${suffix}`.replace(/\.0(?=[KMB]$)/, '');
+  }
+  return String(Math.round(v));
+}
+
+export const warningKey = (w) => `${w.deviceId}|${w.kind}|${w.fingerprint}`;
+
+export function visibleWarnings(list, dismissals) {
+  const hidden = new Set((dismissals || []).map((d) => `${d.device_id}|${d.kind}|${d.fingerprint}`));
+  return (list || []).filter((w) => !hidden.has(warningKey(w)));
+}
+
+// 15-minute slot number (0..96) as "HH:MM"; 96 is "24:00".
+export function slotTime(slot) {
+  const m = Math.max(0, Math.min(96, Number(slot) || 0)) * 15;
+  return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+// 'YYYY-MM-DD' -> '9 Dec' (string parsing only: no time-zone shift).
+export function dayLabel(day) {
+  const [, m, d] = String(day ?? '').split('-').map((x) => parseInt(x, 10));
+  return m >= 1 && m <= 12 && d ? `${d} ${MONTHS[m - 1]}` : String(day ?? '');
+}
+
+export function fmtHours(n) {
+  return `${round1(Number(n) || 0)} h`;
+}
+
+// Change vs last week for the "Limits hit" card.
+export function deltaText(delta) {
+  const d = Number(delta) || 0;
+  if (d > 0) return `▲${d} vs last week`;
+  if (d < 0) return `▼${-d} vs last week`;
+  return 'same as last week';
+}
+
+// Join notification rows to device and account names (unknown ids fall back to a placeholder).
+export function notificationItems(list, devices, accounts) {
+  const dev = new Map((devices || []).map((x) => [x.id, x.name]));
+  const acc = new Map((accounts || []).map((x) => [x.id, x.label]));
+  return (list || []).map((n) => ({
+    id: n.id,
+    createdAt: n.created_at,
+    who: `${dev.get(n.device_id) || 'unknown device'} · ${acc.get(n.account_id) || 'unknown account'}`,
+    project: n.project || '',
+    text: n.text == null ? '' : String(n.text),
+    condition: n.condition || '',
+  }));
+}
+
+// An optional query (insights, dismissals, notifications): never rejects and settles within ms,
+// as { data: null, error } on failure or timeout, so it cannot hold up or fail the whole page.
+// Accepts Supabase query builders (thenables) as well as promises.
+export function optionalResult(query, ms) {
+  let t;
+  const timeout = new Promise((resolve) => {
+    t = setTimeout(() => resolve({ data: null, error: new Error(`request timed out after ${ms / 1000} s`) }), ms);
+  });
+  const settled = Promise.resolve(query).then((r) => r, (error) => ({ data: null, error }));
+  return Promise.race([settled, timeout]).finally(() => clearTimeout(t));
+}

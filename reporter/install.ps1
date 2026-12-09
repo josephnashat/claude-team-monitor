@@ -13,12 +13,41 @@ $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'ClaudeMonitor.psm1') -Force
 
 try {
-    foreach ($p in @(
-            @{ n = 'SupabaseUrl'; label = 'Supabase URL' },
-            @{ n = 'AnonKey'; label = 'Supabase anon key' },
-            @{ n = 'DeviceToken'; label = 'Device token (cam_...)' })) {
+    # Update mode: a re-run on a computer that already has the reporter reuses the values saved in
+    # config.json for every parameter left out. Explicit values win per field.
+    $cfgFile = Join-Path (Get-ReporterHome) 'config.json'
+    $saved = $null
+    $savedUnreadable = $false
+    if (Test-Path -LiteralPath $cfgFile) {
+        try { $saved = Get-Content -LiteralPath $cfgFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $saved = $null }
+        if ($saved -isnot [pscustomobject]) { $saved = $null; $savedUnreadable = $true }
+    }
+
+    $fields = @(
+        @{ n = 'SupabaseUrl'; key = 'supabase_url'; label = 'Supabase URL'; said = 'Supabase URL' },
+        @{ n = 'AnonKey'; key = 'anon_key'; label = 'Supabase anon key'; said = 'anon key' },
+        @{ n = 'DeviceToken'; key = 'device_token'; label = 'Device token (cam_...)'; said = 'device token' })
+    $reused = @()
+    foreach ($p in $fields) {
         if ([string]::IsNullOrWhiteSpace((Get-Variable $p.n).Value)) {
-            if ($Silent) { throw "Missing -$($p.n) (required with -Silent)." }
+            $v = Get-Prop $saved @($p.key)
+            if ($v -is [string] -and -not [string]::IsNullOrWhiteSpace($v)) {
+                Set-Variable $p.n $v
+                $reused += $p.said
+            }
+        }
+    }
+    if ($reused.Count -gt 0) {
+        $list = if ($reused.Count -eq 1) { $reused[0] } else { ($reused[0..($reused.Count - 2)] -join ', ') + ' and ' + $reused[-1] }
+        Write-Host "Update mode: reusing saved $list from $cfgFile"   # never the token itself
+    }
+
+    foreach ($p in $fields) {
+        if ([string]::IsNullOrWhiteSpace((Get-Variable $p.n).Value)) {
+            if ($Silent) {
+                $why = if ($savedUnreadable) { " The saved $cfgFile exists but could not be read." } else { '' }
+                throw "Missing -$($p.n) (required with -Silent).$why"
+            }
             if ($p.n -eq 'DeviceToken') {
                 # Secret: do not echo it.
                 $sec = Read-Host $p.label -AsSecureString
@@ -29,7 +58,16 @@ try {
             if ([string]::IsNullOrWhiteSpace((Get-Variable $p.n).Value)) { throw "$($p.label) is required." }
         }
     }
-    if ([string]::IsNullOrWhiteSpace($ConfigDir)) { $ConfigDir = Join-Path $env:USERPROFILE '.claude' }
+
+    $savedDirs = Get-ConfigDirEntries $saved
+    if ([string]::IsNullOrWhiteSpace($ConfigDir)) {
+        $known = @($savedDirs.Values | ForEach-Object { $_.config_dir } | Where-Object { $_ })
+        if ($known.Count -gt 1) {
+            throw ("The reporter is installed in several Claude config folders on this computer: " + ($known -join '; ') +
+                '. Run the command again with -ConfigDir "<folder>" for each folder you want to update. Nothing was changed.')
+        }
+        $ConfigDir = if ($known.Count -eq 1) { [string]$known[0] } else { Join-Path $env:USERPROFILE '.claude' }
+    }
 
     $reporterHome = Get-ReporterHome
     $homeFwd = ConvertTo-FwdPath $reporterHome
@@ -38,11 +76,12 @@ try {
     # Validate settings first so an invalid file aborts before anything is touched.
     $settings = Read-Settings $settingsPath
     $settingsBefore = $settings | ConvertTo-Json -Depth 20 -Compress
+    $template = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'commands\notify-joe.md'), [Text.Encoding]::UTF8)
 
     # 1. Copy scripts.
     New-Item -ItemType Directory -Path $reporterHome -Force | Out-Null
     if ((Resolve-Path -LiteralPath $PSScriptRoot).Path -ne (Resolve-Path -LiteralPath $reporterHome).Path) {
-        foreach ($f in 'ClaudeMonitor.psm1', 'statusline.ps1', 'hook.ps1', 'send.ps1', 'uninstall.ps1', 'SettingsHelpers.ps1') {
+        foreach ($f in 'ClaudeMonitor.psm1', 'statusline.ps1', 'hook.ps1', 'send.ps1', 'notify.ps1', 'uninstall.ps1', 'SettingsHelpers.ps1') {
             Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination (Join-Path $reporterHome $f) -Force
         }
     }
@@ -81,11 +120,7 @@ try {
 
     # 3. config.json. Each Claude config folder keeps its own previous status line, so installing
     # into a second folder does not clobber the first; re-install keeps the saved one.
-    $cfgFile = Join-Path $reporterHome 'config.json'
-    $dirs = [ordered]@{}
-    if (Test-Path -LiteralPath $cfgFile) {
-        try { $dirs = Get-ConfigDirEntries (Get-Content -LiteralPath $cfgFile -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { }
-    }
+    $dirs = $savedDirs
     $key = Get-ConfigDirKey $ConfigDir
     if ($null -eq $previousObj -and $dirs.Contains($key)) {
         $previous = $dirs[$key].previous_statusline
@@ -106,13 +141,18 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "icacls failed to restrict $cfgFile" }
     [IO.File]::WriteAllText($cfgFile, ($config | ConvertTo-Json -Depth 10), (New-Object Text.UTF8Encoding $false))
 
+    # 4. The /notify-joe custom command for this config folder (our own file: always overwritten).
+    $cmdDir = Join-Path $ConfigDir 'commands'
+    New-Item -ItemType Directory -Path $cmdDir -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $cmdDir 'notify-joe.md'), $template.Replace('{{REPORTER_HOME}}', $homeFwd), (New-Object Text.UTF8Encoding $false))
+
     if (-not (Test-Path -LiteralPath $settingsPath) -or (($settings | ConvertTo-Json -Depth 20 -Compress) -ne $settingsBefore)) {
         Write-Settings $settingsPath $settings
     }
     Write-Host "Installed to $reporterHome; Claude Code settings updated at $settingsPath."
     if ($previous) { Write-Host "Your existing status line is kept and chained: $previous" }
 
-    # 4. Test call (synchronous, same payload + send path as the hooks).
+    # 5. Test call (synchronous, same payload + send path as the hooks).
     if (-not $SkipTestCall) {
         try {
             $payload = New-ReportPayload -Event 'session_start' -HookInput ([pscustomobject]@{ session_id = ('install-test-' + [guid]::NewGuid().ToString('N')); cwd = $reporterHome }) -Account (Get-ClaudeAccount -ConfigDir $ConfigDir) -Device (Get-DeviceContext)
