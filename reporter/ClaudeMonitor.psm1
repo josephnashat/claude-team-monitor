@@ -1,6 +1,6 @@
 Set-StrictMode -Version Latest
 
-$script:ReporterVersion = '1.1.0'
+$script:ReporterVersion = '1.2.0'
 $script:MaxStr = 500
 
 function Get-ReporterHome {
@@ -353,6 +353,19 @@ function Save-SessionNotice {
     [IO.File]::WriteAllText($file, ($st | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false))
 }
 
+function Save-SessionPrompt {
+    # Marks the session as reopened for a prompt request (the stop hook sends the answer of the
+    # first turn after OpenedAt) and drops the prompt notice: the old window is gone, and the new
+    # one runs in the same folder, where the notice would otherwise show.
+    param([Parameter(Mandatory)][string]$SessionId, [Parameter(Mandatory)][long]$RequestId, [Parameter(Mandatory)][datetime]$OpenedAt)
+    $file = Get-SessionStateFile $SessionId
+    $st = Read-SessionState $file
+    $st['prompt_request_id'] = $RequestId
+    $st['prompt_opened_at'] = $OpenedAt.ToUniversalTime().ToString('o')
+    foreach ($k in 'switch_notice', 'switch_notice_until', 'switch_notice_folder') { $st.Remove($k) }
+    [IO.File]::WriteAllText($file, ($st | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false))
+}
+
 function Get-SessionNotice {
     # The session's switch notice text while it is valid, else $null.
     param([Parameter(Mandatory)][string]$SessionId, [string]$ConfigDir, [datetime]$Now = (Get-Date))
@@ -466,7 +479,7 @@ function Test-ShouldSend {
         try {
             $prev = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
             # Keep the remembered session account (see Save-SessionAccount).
-            foreach ($k in 'account_email', 'account_uuid', 'process_pid', 'process_started', 'switch_notice', 'switch_notice_until', 'switch_notice_folder') { $v = Get-Prop $prev @($k); if ($v) { $cur[$k] = $v } }
+            foreach ($k in 'account_email', 'account_uuid', 'process_pid', 'process_started', 'switch_notice', 'switch_notice_until', 'switch_notice_folder', 'prompt_request_id', 'prompt_opened_at') { $v = Get-Prop $prev @($k); if ($v) { $cur[$k] = $v } }
             $last = [datetime]::Parse((Get-Prop $prev @('sent')), $null, [Globalization.DateTimeStyles]::RoundtripKind)
             $send = (($Now - $last).TotalSeconds -ge 300)
             if (-not $send) {
@@ -544,4 +557,4 @@ function Invoke-ReportCall {
         -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)))
 }
 
-Export-ModuleMember -Function Save-SessionNotice, Get-SessionNotice, Find-ClaudeProcess, Save-SessionProcess, Get-SessionProcess, Stop-SessionProcess, Save-SessionAccount, Get-SessionAccount, Get-ConfigDirKey, Get-ConfigDirEntries, Resolve-ClaudeConfigDir, Get-PreviousStatusline, Get-Prop, Invoke-ReportCall, Get-ClaudeAccount, Get-GitBranch, Get-DeviceContext, New-ReportPayload, Test-ShouldSend, Write-ReporterLog, Get-ReporterHome, Read-ReporterConfig, Read-StdinJson, Add-ReportToOutbox
+Export-ModuleMember -Function Save-SessionNotice, Save-SessionPrompt, Get-SessionNotice, Find-ClaudeProcess, Save-SessionProcess, Get-SessionProcess, Stop-SessionProcess, Save-SessionAccount, Get-SessionAccount, Get-ConfigDirKey, Get-ConfigDirEntries, Resolve-ClaudeConfigDir, Get-PreviousStatusline, Get-Prop, Invoke-ReportCall, Get-ClaudeAccount, Get-GitBranch, Get-DeviceContext, New-ReportPayload, Test-ShouldSend, Write-ReporterLog, Get-ReporterHome, Read-ReporterConfig, Read-StdinJson, Add-ReportToOutbox

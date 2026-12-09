@@ -106,7 +106,7 @@ Describe 'New-ReportPayload' {
     }
     It 'maps the captured status line' {
         $p = New-ReportPayload -Event 'status' -HookInput $script:in -Account $script:acct -Device $script:dev
-        $p.v | Should -Be '1.1.0'
+        $p.v | Should -Be '1.2.0'
         $p.event | Should -Be 'status'
         $p.limits.seven_day.pct | Should -Be 34
         $p.limits.five_hour.resets_at | Should -Be 1796728800
@@ -232,6 +232,15 @@ Describe 'Test-ShouldSend' {
         $p = Mk 20; $p.account = $null
         Test-ShouldSend -SessionId 's3' -Payload $p -Now ([datetime]'2026-12-08T10:00:00') | Should -BeTrue
         (Get-SessionAccount -SessionId 's3').email | Should -Be 'a@b.com'
+    }
+    It 'keeps an open prompt request when it rewrites the state file' {
+        $f = Join-Path $env:CLAUDE_MONITOR_HOME 'state\s4.json'
+        New-Item -ItemType Directory -Path (Split-Path -Parent $f) -Force | Out-Null
+        Set-Content -LiteralPath $f -Encoding UTF8 -Value '{"prompt_request_id":77,"prompt_opened_at":"2026-12-08T09:59:00.0000000Z","sent":"2026-12-08T09:00:00"}'
+        Test-ShouldSend -SessionId 's4' -Payload (Mk 20) -Now ([datetime]'2026-12-08T10:00:00') | Should -BeTrue
+        $st = Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json
+        $st.prompt_request_id | Should -Be 77
+        $st.prompt_opened_at | Should -Be '2026-12-08T09:59:00.0000000Z'
     }
 }
 
