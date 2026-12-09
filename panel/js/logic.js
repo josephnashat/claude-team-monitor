@@ -126,3 +126,47 @@ export function demandView(rows, days) {
     weeks: new Map(pick('week')),
   };
 }
+
+// Merge ascending slot numbers into [start, length] runs.
+export function slotRuns(slots) {
+  const runs = [];
+  for (const s of slots || []) {
+    const last = runs[runs.length - 1];
+    if (last && last[0] + last[1] === s) last[1] += 1;
+    else runs.push([s, 1]);
+  }
+  return runs;
+}
+
+// Overview stat cards. `ins` (overview_insights JSON) may be null when the RPC failed.
+export function insightCards(rows, ins) {
+  const list = rows || [];
+  const working = list.filter((r) => r.state === 'working');
+  const backups = list.filter((r) => r.a?.kind === 'backup');
+  const limitsWeek = Number(ins?.limits_week) || 0;
+  return {
+    workingAccounts: working.length,
+    workingDevices: new Set(working.map((r) => r.a?.current_device_id).filter((d) => d != null)).size,
+    backupsFree: backups.filter((r) => r.a.state === 'free').length,
+    backupsTotal: backups.length,
+    limitsWeek,
+    limitsDelta: limitsWeek - (Number(ins?.limits_last_week) || 0),
+    tokensWeek: Number(ins?.tokens_week) || 0,
+    costWeek: Number(ins?.cost_week) || 0,
+  };
+}
+
+export function fmtTokens(n) {
+  const v = Number(n) || 0;
+  const unit = (x, s) => `${round1(x)}${s}`.replace(/\.0(?=[KM]$)/, '');
+  if (v >= 1e6) return unit(v / 1e6, 'M');
+  if (v >= 1e3) return unit(v / 1e3, 'K');
+  return String(Math.round(v));
+}
+
+export const warningKey = (w) => `${w.deviceId}|${w.kind}|${w.fingerprint}`;
+
+export function visibleWarnings(list, dismissals) {
+  const hidden = new Set((dismissals || []).map((d) => `${d.device_id}|${d.kind}|${d.fingerprint}`));
+  return (list || []).filter((w) => !hidden.has(warningKey(w)));
+}

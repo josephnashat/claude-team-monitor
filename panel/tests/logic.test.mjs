@@ -1,7 +1,7 @@
 process.env.TZ = 'UTC';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView } from '../js/logic.js';
+import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings } from '../js/logic.js';
 
 const now = new Date('2026-12-08T12:00:00Z');
 const minAgo = (m) => new Date(now.getTime() - m * 60000).toISOString();
@@ -129,4 +129,57 @@ test('demandView picks the period and sorts counts', () => {
   assert.equal(v90.total, 1303);
   assert.equal(v90.weeks.get('2026-10-05'), 100);
   assert.deepEqual(demandView(null, 30), { total: 0, devices: [], accounts: [], weeks: new Map() });
+});
+
+test('slotRuns merges consecutive slots', () => {
+  assert.deepEqual(slotRuns([3, 4, 5, 9]), [[3, 3], [9, 1]]);
+  assert.deepEqual(slotRuns([]), []);
+  assert.deepEqual(slotRuns(null), []);
+  assert.deepEqual(slotRuns([0, 1, 95]), [[0, 2], [95, 1]]);
+});
+
+test('fmtTokens abbreviates', () => {
+  assert.equal(fmtTokens(950), '950');
+  assert.equal(fmtTokens(12_300), '12.3K');
+  assert.equal(fmtTokens(41_000_000), '41M');
+  assert.equal(fmtTokens(1_250_000), '1.3M');
+  assert.equal(fmtTokens('2500'), '2.5K');
+  assert.equal(fmtTokens(null), '0');
+});
+
+test('insightCards counts working, backups and deltas', () => {
+  const rows = [
+    { a: { kind: 'main', state: 'in_use', current_device_id: 'd1' }, state: 'working' },
+    { a: { kind: 'backup', state: 'in_use', current_device_id: 'd1' }, state: 'working' },
+    { a: { kind: 'main', state: 'in_use', current_device_id: 'd2' }, state: 'working' },
+    { a: { kind: 'backup', state: 'free', current_device_id: null }, state: 'offline' },
+    { a: { kind: 'backup', state: 'possibly_free', current_device_id: null }, state: 'idle' },
+    { a: { kind: 'main', state: 'in_use', current_device_id: 'd3' }, state: 'idle' },
+  ];
+  const ins = { limits_week: 5, limits_last_week: 2, tokens_week: '41000000', cost_week: '12.5' };
+  assert.deepEqual(insightCards(rows, ins), {
+    workingAccounts: 3, workingDevices: 2, backupsFree: 1, backupsTotal: 3,
+    limitsWeek: 5, limitsDelta: 3, tokensWeek: 41000000, costWeek: 12.5,
+  });
+});
+
+test('insightCards tolerates missing insights', () => {
+  assert.deepEqual(insightCards([], null), {
+    workingAccounts: 0, workingDevices: 0, backupsFree: 0, backupsTotal: 0,
+    limitsWeek: 0, limitsDelta: 0, tokensWeek: 0, costWeek: 0,
+  });
+  assert.equal(insightCards(null, undefined).workingAccounts, 0);
+});
+
+test('visibleWarnings hides dismissed warnings until the fingerprint changes', () => {
+  const w = { deviceId: 'd1', kind: 'quiet', fingerprint: 'fp1', text: 'x' };
+  const other = { deviceId: 'd2', kind: 'quiet', fingerprint: 'fp1', text: 'y' };
+  const dis = [{ device_id: 'd1', kind: 'quiet', fingerprint: 'fp1', dismissed_at: 't' }];
+  assert.deepEqual(visibleWarnings([w, other], dis), [other]);
+  assert.deepEqual(visibleWarnings([{ ...w, fingerprint: 'fp2' }], dis).length, 1);
+  assert.deepEqual(visibleWarnings([{ ...w, kind: 'outdated' }], dis).length, 1);
+  assert.deepEqual(visibleWarnings([w], null), [w]);
+  assert.deepEqual(visibleWarnings(null, dis), []);
+  assert.equal(warningKey(w), warningKey({ ...w, text: 'changed' }));
+  assert.notEqual(warningKey(w), warningKey({ ...w, fingerprint: 'fp2' }));
 });
