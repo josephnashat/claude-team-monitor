@@ -54,7 +54,7 @@ Today there is no record of *when* during the day an account was working, and se
 - Kept 90 days; `run_maintenance` deletes older rows.
 - Size: at most 96 rows per account per day, about 100k rows in 90 days for 12 accounts, well within the free tier.
 
-One admin-only function, `overview_insights(p_tz text)`, returns everything the cards and charts need in one call (JSON): the card numbers, the today strips, the 14-day token bars (main/backup), the top 8 projects of the week (hours = count of working 15-minute buckets of that project's sessions ÷ 4; tokens from activity), and backup hours. Security like the other functions: SECURITY DEFINER, pinned search_path, `is_admin()` check (admin + TOTP), revoked from anon/public. An invalid time zone falls back to UTC. "Week" means Monday 00:00 in the summary time zone.
+One admin-only function, `overview_insights()` (time zone = the saved summary time zone), returns everything the cards and charts need in one call (JSON): the card numbers, the today strips, the 14-day token bars (main/backup), the top 8 projects of the week (hours = count of working 15-minute buckets of that project's sessions ÷ 4; tokens from activity), and backup hours. Security like the other functions: SECURITY DEFINER, pinned search_path, `is_admin()` check (admin + TOTP), revoked from anon/public. An invalid time zone falls back to UTC. "Week" means Monday 00:00 in the summary time zone.
 
 Project per bucket: `activity` needs the project to rank projects, so it also stores `project text` and the primary key becomes `(account_id, bucket, project)` — a builder's choice is fine as long as the top-projects numbers are right when an account switches project mid-day.
 
