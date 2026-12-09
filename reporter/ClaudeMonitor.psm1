@@ -240,7 +240,7 @@ function Read-SessionState {
     $h = @{}
     try {
         if (Test-Path -LiteralPath $File) {
-            $j = Get-Content -LiteralPath $File -Raw | ConvertFrom-Json
+            $j = Get-Content -LiteralPath $File -Raw -Encoding UTF8 | ConvertFrom-Json
             if ($j) { foreach ($p in $j.PSObject.Properties) { $h[$p.Name] = $p.Value } }
         }
     } catch { }
@@ -339,6 +339,33 @@ function Stop-SessionProcess {
     return 'stopped'
 }
 
+function Save-SessionNotice {
+    # The account-switch notice for a session's status line, shown until Until (UTC) in every
+    # window of that session except the new one running in Folder.
+    param([Parameter(Mandatory)][string]$SessionId, [Parameter(Mandatory)][string]$Text, [Parameter(Mandatory)][datetime]$Until, [string]$Folder)
+    $file = Get-SessionStateFile $SessionId
+    $st = Read-SessionState $file
+    $st['switch_notice'] = $Text
+    $st['switch_notice_until'] = $Until.ToUniversalTime().ToString('o')
+    $st['switch_notice_folder'] = $Folder
+    [IO.File]::WriteAllText($file, ($st | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false))
+}
+
+function Get-SessionNotice {
+    # The session's switch notice text while it is valid, else $null.
+    param([Parameter(Mandatory)][string]$SessionId, [string]$ConfigDir, [datetime]$Now = (Get-Date))
+    try {
+        $st = Read-SessionState (Get-SessionStateFile $SessionId)
+        $text = $st['switch_notice']
+        if ($text -isnot [string] -or -not $text) { return $null }
+        $until = [datetime]::Parse([string]$st['switch_notice_until'], $null, [Globalization.DateTimeStyles]::RoundtripKind)
+        if ($until.ToUniversalTime() -le $Now.ToUniversalTime()) { return $null }
+        $folder = Get-ConfigDirKey ([string]$st['switch_notice_folder'])
+        if ($folder -and $folder -eq (Get-ConfigDirKey $ConfigDir)) { return $null }
+        return $text
+    } catch { return $null }
+}
+
 function Get-SessionAccount {
     param([Parameter(Mandatory)][string]$SessionId)
     $st = Read-SessionState (Get-SessionStateFile $SessionId)
@@ -435,9 +462,9 @@ function Test-ShouldSend {
     $send = $true
     if (Test-Path -LiteralPath $file) {
         try {
-            $prev = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+            $prev = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
             # Keep the remembered session account (see Save-SessionAccount).
-            foreach ($k in 'account_email', 'account_uuid', 'process_pid', 'process_started') { $v = Get-Prop $prev @($k); if ($v) { $cur[$k] = $v } }
+            foreach ($k in 'account_email', 'account_uuid', 'process_pid', 'process_started', 'switch_notice', 'switch_notice_until', 'switch_notice_folder') { $v = Get-Prop $prev @($k); if ($v) { $cur[$k] = $v } }
             $last = [datetime]::Parse((Get-Prop $prev @('sent')), $null, [Globalization.DateTimeStyles]::RoundtripKind)
             $send = (($Now - $last).TotalSeconds -ge 300)
             if (-not $send) {
@@ -515,4 +542,4 @@ function Invoke-ReportCall {
         -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)))
 }
 
-Export-ModuleMember -Function Find-ClaudeProcess, Save-SessionProcess, Get-SessionProcess, Stop-SessionProcess, Save-SessionAccount, Get-SessionAccount, Get-ConfigDirKey, Get-ConfigDirEntries, Resolve-ClaudeConfigDir, Get-PreviousStatusline, Get-Prop, Invoke-ReportCall, Get-ClaudeAccount, Get-GitBranch, Get-DeviceContext, New-ReportPayload, Test-ShouldSend, Write-ReporterLog, Get-ReporterHome, Read-ReporterConfig, Read-StdinJson, Add-ReportToOutbox
+Export-ModuleMember -Function Save-SessionNotice, Get-SessionNotice, Find-ClaudeProcess, Save-SessionProcess, Get-SessionProcess, Stop-SessionProcess, Save-SessionAccount, Get-SessionAccount, Get-ConfigDirKey, Get-ConfigDirEntries, Resolve-ClaudeConfigDir, Get-PreviousStatusline, Get-Prop, Invoke-ReportCall, Get-ClaudeAccount, Get-GitBranch, Get-DeviceContext, New-ReportPayload, Test-ShouldSend, Write-ReporterLog, Get-ReporterHome, Read-ReporterConfig, Read-StdinJson, Add-ReportToOutbox

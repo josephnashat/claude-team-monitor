@@ -301,4 +301,200 @@ function Copy-Transcript {
     }
 }
 
-Export-ModuleMember -Function Get-AccountsRoot, ConvertTo-SafeLabel, Get-LoginStatus, Get-KnownFolders, Get-LoginReport, Resolve-TargetFolder, Find-Transcript, Sync-AccountFolder, Copy-Transcript
+$script:ContinuePrompt = 'Continue where you left off.'
+$script:SessionIdPattern = '^[0-9a-fA-F-]{36}$'
+$script:NoticeMinutes = 10
+$script:NoticeWaitSeconds = 30
+$script:LoginReportMinutes = 60
+
+function Invoke-DeviceRpc {
+    # Synchronous POST to a device RPC with this PC's token; returns the server's result.
+    param([Parameter(Mandatory)][string]$Rpc, [Parameter(Mandatory)][hashtable]$Body)
+    $cfg = Read-ReporterConfig
+    if (-not $cfg) { throw 'reporter not configured' }
+    $b = @{ p_token = $cfg.device_token }
+    foreach ($k in $Body.Keys) { $b[$k] = $Body[$k] }
+    $json = $b | ConvertTo-Json -Depth 6 -Compress
+    # Windows PowerShell 5.1 may default to TLS 1.0/1.1, which Supabase refuses.
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $headers = @{ apikey = $cfg.anon_key; Authorization = 'Bearer ' + $cfg.anon_key }
+    $uri = ([string]$cfg.supabase_url).TrimEnd('/') + '/rest/v1/rpc/' + $Rpc
+    return (Invoke-RestMethod -Uri $uri -Method Post -Headers $headers -TimeoutSec 15 `
+        -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)))
+}
+
+function ConvertTo-DisplayText {
+    # Server text shown to the developer (never executed): no control characters, bounded length.
+    param($Text, [int]$Max = 80)
+    $s = ([string]$Text) -replace '[\p{Cc}]', ' '
+    $s = $s.Trim()
+    if ($s.Length -gt $Max) { $s = $s.Substring(0, $Max) }
+    return $s
+}
+
+function ConvertTo-PsLiteral {
+    # A PowerShell single-quoted string literal. PowerShell also reads the typographic single
+    # quotes as quote characters, so every one of them is doubled too.
+    param([string]$Value)
+    $quotes = "['" + [char]0x2018 + [char]0x2019 + [char]0x201A + [char]0x201B + ']'
+    return "'" + ($Value -replace $quotes, '$0$0') + "'"
+}
+
+function New-ResumeScript {
+    # The fixed command the new window runs: go to the session's folder, select the account's
+    # config folder (the default folder runs without CLAUDE_CONFIG_DIR) and resume the session.
+    param([Parameter(Mandatory)][string]$Cwd, [Parameter(Mandatory)][string]$Folder, [Parameter(Mandatory)][string]$SessionId)
+    if ($SessionId -notmatch $script:SessionIdPattern) { throw 'bad session id' }
+    $envPart = if (Test-DefaultConfigDir $Folder) { 'Remove-Item Env:\CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue' } else { '$env:CLAUDE_CONFIG_DIR=' + (ConvertTo-PsLiteral $Folder) }
+    return ('Set-Location -LiteralPath {0}; {1}; claude --resume {2} {3}' -f (ConvertTo-PsLiteral $Cwd), $envPart, $SessionId, (ConvertTo-PsLiteral $script:ContinuePrompt))
+}
+
+function Start-ResumeWindow {
+    # Opens a visible PowerShell window running Script. Windows PowerShell 5.1 joins -ArgumentList
+    # with spaces and no quoting, so the script goes in one double-quoted argument (it holds no
+    # double quotes: paths cannot, the session id is hex and the prompt is fixed).
+    param([Parameter(Mandatory)][string]$Cwd, [Parameter(Mandatory)][string]$Script)
+    Start-Process powershell -WorkingDirectory $Cwd -ArgumentList '-NoExit', '-NoProfile', '-Command', ('"' + $Script + '"') | Out-Null
+}
+
+function Show-SwitchToast {
+    # Windows notification through WinRT; any failure is ignored (the status line notice remains).
+    param([string]$Title, [string]$Body)
+    try {
+        $null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+        $null = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
+        $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+        $xml.LoadXml(('<toast><visual><binding template="ToastGeneric"><text>{0}</text><text>{1}</text></binding></visual></toast>' -f [Security.SecurityElement]::Escape($Title), [Security.SecurityElement]::Escape($Body)))
+        $toast = New-Object Windows.UI.Notifications.ToastNotification $xml
+        $appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+        [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)
+    } catch { }
+}
+
+function Send-SwitchResult {
+    # Reports one result; logs the id, status, reason and the server's answer only. 'not_found'
+    # after a launch means the session already reported under the target (done): never retried.
+    param([scriptblock]$Call, [long]$Id, [string]$Status, [string]$Reason)
+    $answer = $null
+    try { $answer = & $Call 'switch_result' @{ p_id = $Id; p_status = $Status; p_reason = $(if ($Reason) { $Reason } else { $null }) } }
+    catch { $answer = 'error ' + $_.Exception.GetType().Name }
+    Write-ReporterLog ('switch {0}: {1}{2} -> {3}' -f $Id, $Status, $(if ($Reason) { " ($Reason)" } else { '' }), [string]$answer)
+}
+
+function Invoke-Switch {
+    # Moves one session to the request's account: checks, optional notice and wait, account folder
+    # refresh, transcript copy, stop of the old process, new window, result. Never throws.
+    param(
+        [Parameter(Mandatory)]$Request,
+        [scriptblock]$Call = { param($Rpc, $Body) Invoke-DeviceRpc -Rpc $Rpc -Body $Body },
+        [scriptblock]$Launch = { param($Cwd, $Script) Start-ResumeWindow -Cwd $Cwd -Script $Script },
+        [scriptblock]$Notify = { param($Title, $Body) Show-SwitchToast -Title $Title -Body $Body },
+        [scriptblock]$Sleep = { param($Seconds) Start-Sleep -Seconds $Seconds },
+        [scriptblock]$Stop = { param($SessionId) Stop-SessionProcess -SessionId $SessionId },
+        [scriptblock]$Run,
+        [datetime]$Now = (Get-Date)
+    )
+    $id = [long]0
+    if (-not [long]::TryParse([string](Get-Prop $Request @('id')), [ref]$id)) {
+        Write-ReporterLog 'switch: request without a valid id skipped'
+        return
+    }
+    $sid = [string](Get-Prop $Request @('session_id'))
+    $mode = [string](Get-Prop $Request @('mode'))
+    $email = [string](Get-Prop $Request @('email'))
+    $label = [string](Get-Prop $Request @('label'))
+    if ($sid -notmatch $script:SessionIdPattern -or $mode -notin 'auto', 'developer' -or -not $email.Trim() -or -not $label.Trim()) {
+        Send-SwitchResult -Call $Call -Id $id -Status 'failed' -Reason 'bad_request'
+        return
+    }
+    try {
+        $t = Find-Transcript -SessionId $sid
+        if (-not $t) { Send-SwitchResult -Call $Call -Id $id -Status 'failed' -Reason 'no_transcript'; return }
+        if (-not $t.cwd -or -not (Test-Path -LiteralPath $t.cwd -PathType Container)) { Send-SwitchResult -Call $Call -Id $id -Status 'failed' -Reason 'no_cwd'; return }
+        # The folder holding the transcript: <folder>\projects\<project dir>\<sid>.jsonl.
+        $source = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $t.path))
+    } catch {
+        Send-SwitchResult -Call $Call -Id $id -Status 'failed' -Reason 'no_transcript'
+        return
+    }
+    try {
+        $target = if ($Run) { Resolve-TargetFolder -Email $email.Trim() -Label $label -Run $Run } else { Resolve-TargetFolder -Email $email.Trim() -Label $label }
+        $needsSignIn = -not $target.signed_in
+        if ($mode -eq 'developer' -or $needsSignIn) {
+            $shownLabel = ConvertTo-DisplayText $label 40
+            $title = ConvertTo-DisplayText (Get-Prop $Request @('title'))
+            $notice = [string][char]0x26A0 + " Joe is moving this session to ${shownLabel}: sign in when the new window opens"
+            try { Save-SessionNotice -SessionId $sid -Text $notice -Until $Now.AddMinutes($script:NoticeMinutes) -Folder $target.folder } catch { }
+            try { & $Notify 'Claude monitor' ('Joe is moving "{0}" to {1}. Sign in when the new window opens.' -f $title, $shownLabel) } catch { }
+            & $Sleep $script:NoticeWaitSeconds
+        }
+        Sync-AccountFolder -Source $source -Target $target.folder -Cwd $t.cwd
+        Copy-Transcript -Transcript $t -Target $target.folder
+        try { $null = & $Stop $sid } catch { }
+        & $Launch $t.cwd (New-ResumeScript -Cwd $t.cwd -Folder $target.folder -SessionId $sid)
+    } catch {
+        Write-ReporterLog ('switch {0}: {1}' -f $id, $_.Exception.GetType().Name)
+        Send-SwitchResult -Call $Call -Id $id -Status 'failed' -Reason 'launch_error'
+        return
+    }
+    Send-SwitchResult -Call $Call -Id $id -Status $(if ($needsSignIn) { 'needs_sign_in' } else { 'started' })
+}
+
+function Send-LoginReport {
+    # Reports which accounts this PC is signed in to (emails and end dates only).
+    param([scriptblock]$Call, [scriptblock]$Run, [datetime]$Now)
+    $rows = if ($Run) { Get-LoginReport -Run $Run } else { Get-LoginReport }
+    $logins = @($rows | ForEach-Object { [ordered]@{ email = $_.email; signed_in = [bool]$_.signed_in; ends_at = $_.ends_at } })
+    $file = Join-Path (Get-ReporterHome) 'state\switch.json'
+    try {
+        New-Item -ItemType Directory -Path (Split-Path -Parent $file) -Force | Out-Null
+        [IO.File]::WriteAllText($file, (@{ logins_sent_at = $Now.ToUniversalTime().ToString('o') } | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false))
+    } catch { }
+    $answer = $null
+    try { $answer = & $Call 'report_logins' @{ p_logins = $logins } } catch { $answer = 'error ' + $_.Exception.GetType().Name }
+    Write-ReporterLog ('logins: {0} -> {1}' -f $logins.Count, [string]$answer)
+}
+
+function Test-LoginReportDue {
+    # Local throttle: at most one login report per hour unless right after a switch.
+    param([datetime]$Now)
+    $file = Join-Path (Get-ReporterHome) 'state\switch.json'
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return $true }
+    try {
+        $j = Get-Content -LiteralPath $file -Raw -ErrorAction Stop | ConvertFrom-Json
+        $last = [datetime]::Parse([string]$j.logins_sent_at, $null, [Globalization.DateTimeStyles]::RoundtripKind)
+        return (($Now.ToUniversalTime() - $last.ToUniversalTime()).TotalMinutes -ge $script:LoginReportMinutes)
+    } catch { return $true }
+}
+
+function Invoke-SwitchPoll {
+    # One run of the scheduled task: fetch this PC's switch requests, run them in order, and report
+    # sign-ins when the server asks (at most hourly) and once after any switch. Never throws.
+    param(
+        [scriptblock]$Call = { param($Rpc, $Body) Invoke-DeviceRpc -Rpc $Rpc -Body $Body },
+        [datetime]$Now = (Get-Date),
+        [scriptblock]$Run,
+        [scriptblock]$Launch,
+        [scriptblock]$Notify,
+        [scriptblock]$Sleep,
+        [scriptblock]$Stop
+    )
+    try {
+        try { $r = & $Call 'next_switch' @{} } catch { Write-ReporterLog ('switch poll: ' + $_.Exception.GetType().Name); return }
+        $err = Get-Prop $r @('error')
+        if ($err) { Write-ReporterLog ('switch poll: ' + (ConvertTo-DisplayText $err 40)); return }
+        if ((Get-Prop $r @('logins_due')) -eq $true -and (Test-LoginReportDue -Now $Now)) {
+            Send-LoginReport -Call $Call -Run $Run -Now $Now
+        }
+        $requests = @(Get-Prop $r @('requests') | Where-Object { $null -ne $_ })
+        if ($requests.Count -eq 0) { return }
+        $pass = @{ Call = $Call; Now = $Now }
+        foreach ($n in 'Run', 'Launch', 'Notify', 'Sleep', 'Stop') { if ($PSBoundParameters.ContainsKey($n)) { $pass[$n] = $PSBoundParameters[$n] } }
+        foreach ($req in $requests) { Invoke-Switch -Request $req @pass }
+        Send-LoginReport -Call $Call -Run $Run -Now $Now
+    } catch {
+        Write-ReporterLog ('switch poll error: ' + $_.Exception.GetType().Name)
+    }
+}
+
+Export-ModuleMember -Function Get-AccountsRoot, ConvertTo-SafeLabel, Get-LoginStatus, Get-KnownFolders, Get-LoginReport, Resolve-TargetFolder, Find-Transcript, Sync-AccountFolder, Copy-Transcript, Invoke-DeviceRpc, Invoke-Switch, Invoke-SwitchPoll
