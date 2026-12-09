@@ -74,6 +74,14 @@ Describe 'Get-LoginStatus' {
         $script:seen | Should -Be 'C:\x\y'
         (Get-LoginStatus -ConfigDir 'C:\x' -Run { param($ConfigDir) throw 'boom' }).signed_in | Should -BeFalse
     }
+    It 'marks the result known only for a real answer' {
+        (Get-LoginStatus -ConfigDir 'C:\x' -Run { param($ConfigDir) @{ ExitCode = 0; Output = 'Email: a@b.com' } }).known | Should -BeTrue
+        (Get-LoginStatus -ConfigDir 'C:\x' -Run { param($ConfigDir) @{ ExitCode = 1; Output = 'Not logged in. Run claude auth login to authenticate.' } }).known | Should -BeTrue
+        (Get-LoginStatus -ConfigDir 'C:\x' -Run { param($ConfigDir) throw 'boom' }).known | Should -BeFalse
+        (Get-LoginStatus -ConfigDir 'C:\x' -Run { param($ConfigDir) @{ ExitCode = -1; Output = '' } }).known | Should -BeFalse
+        (Get-LoginStatus -ConfigDir 'C:\x' -Run { param($ConfigDir) @{ ExitCode = 9009; Output = "'claude' is not recognized" } }).known | Should -BeFalse
+        (Get-LoginStatus -ConfigDir 'C:\x' -Run { param($ConfigDir) @{ ExitCode = 0; Output = 'something else' } }).known | Should -BeFalse
+    }
 }
 
 Describe 'Get-KnownFolders / Get-LoginReport' {
@@ -95,6 +103,21 @@ Describe 'Get-KnownFolders / Get-LoginReport' {
         $k | Should -Not -Contain (Key $script:normal)
         $k | Should -Contain (Key $other)
         $k.Count | Should -Be 2
+    }
+    It 'falls back to the default folder and account folders when config.json is malformed' {
+        New-Item -ItemType Directory -Path (Join-Path (Get-AccountsRoot) 'a1') -Force | Out-Null
+        Write-Utf8 (Join-Path $env:CLAUDE_MONITOR_HOME 'config.json') '{ not json'
+        $k = @(Get-KnownFolders | ForEach-Object { Key $_ })
+        $k | Should -Contain (Key $script:normal)
+        $k | Should -Contain (Key (Join-Path (Get-AccountsRoot) 'a1'))
+        $k.Count | Should -Be 2
+    }
+    It 'skips folders whose login state is unknown' {
+        New-Item -ItemType Directory -Path (Join-Path (Get-AccountsRoot) 'a1') -Force | Out-Null
+        $run = { param($ConfigDir) if ((Split-Path -Leaf $ConfigDir) -eq 'a1') { @{ ExitCode = 2; Output = 'Email: x@example.com' } } else { @{ ExitCode = 0; Output = 'Email: dev@example.com' } } }
+        $r = @(Get-LoginReport -Run $run)
+        $r.Count | Should -Be 1
+        $r[0].email | Should -Be 'dev@example.com'
     }
     It 'reports emails, skips folders with none, and dedupes with signed-in winning' {
         $root = Get-AccountsRoot
@@ -147,6 +170,16 @@ Describe 'Resolve-TargetFolder' {
         (Key $r.folder) | Should -Be (Key (Join-Path $root 'aiagent7-3'))
         $r.signed_in | Should -BeFalse
         Test-Path -LiteralPath $r.folder | Should -BeTrue
+    }
+    It 'treats an existing label folder as taken when its login check fails' {
+        $root = Get-AccountsRoot
+        New-Item -ItemType Directory -Path (Join-Path $root 'aiagent7') -Force | Out-Null
+        $r = Resolve-TargetFolder -Email 'ai7@example.com' -Label 'aiagent7' -Run { param($ConfigDir) throw 'boom' }
+        (Key $r.folder) | Should -Be (Key (Join-Path $root 'aiagent7-2'))
+        $r.signed_in | Should -BeFalse
+        Remove-Item -LiteralPath $r.folder
+        $r = Resolve-TargetFolder -Email 'ai7@example.com' -Label 'aiagent7' -Run { param($ConfigDir) @{ ExitCode = 9009; Output = "'claude' is not recognized" } }
+        (Key $r.folder) | Should -Be (Key (Join-Path $root 'aiagent7-2'))
     }
     It 'sanitises the label before building the path' {
         $r = Resolve-TargetFolder -Email 'ai7@example.com' -Label '..\..\x' -Run (New-FakeRun @{})
@@ -231,6 +264,15 @@ Describe 'Sync-AccountFolder' {
         $e.previous_statusline | Should -Be 'old-sl'
         $e.previous_statusline_object.command | Should -Be 'old-sl'
         $cfg.config_dirs.(Key $script:normal).previous_statusline | Should -Be 'old-sl'
+    }
+    It 'does nothing when Source and Target are the same folder' {
+        Write-ReporterConfig ([ordered]@{ (Key $script:target) = @{ config_dir = $script:target; previous_statusline = 'keep' } })
+        Write-Utf8 (Join-Path $script:target '.claude.json') '{"projects":{"C:/work/app":{"hasTrustDialogAccepted":true}}}'
+        $before = Get-Content -Raw (Join-Path $env:CLAUDE_MONITOR_HOME 'config.json')
+        Sync-AccountFolder -Source $script:target.ToUpperInvariant() -Target $script:target -Cwd 'C:\work\app'
+        Get-Content -Raw (Join-Path $env:CLAUDE_MONITOR_HOME 'config.json') | Should -Be $before
+        Get-Content -Raw (Join-Path $script:target 'settings.json') | Should -Be '{"old":true}'
+        Get-Content -Raw (Join-Path $script:target '.claude.json') | Should -Be '{"projects":{"C:/work/app":{"hasTrustDialogAccepted":true}}}'
     }
 }
 

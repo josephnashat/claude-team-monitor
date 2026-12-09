@@ -48,7 +48,9 @@ function Invoke-ClaudeAuthStatus {
     $errTask = $p.StandardError.ReadToEndAsync()
     $outTask = $p.StandardOutput.ReadToEndAsync()
     if (-not $p.WaitForExit(30000)) {
-        try { $p.Kill() } catch { }
+        # cmd.exe has started claude (and node) under it: end the whole tree.
+        try { & (Join-Path $env:SystemRoot 'System32\taskkill.exe') /T /F /PID $p.Id 2>&1 | Out-Null } catch { }
+        try { if (-not $p.HasExited) { $p.Kill() } } catch { }
         return @{ ExitCode = -1; Output = '' }
     }
     $null = $errTask.Result
@@ -60,7 +62,9 @@ function Get-LoginStatus {
         [Parameter(Mandatory)][string]$ConfigDir,
         [scriptblock]$Run = { param($ConfigDir) Invoke-ClaudeAuthStatus -ConfigDir $ConfigDir }
     )
-    $status = @{ email = $null; signed_in = $false; ends_at = $null }
+    # known = the check gave a real answer: exit 1 (signed out) or exit 0 with an Email line.
+    # A throw, a timeout, a missing `claude` (9009) or other output leaves the folder's owner unknown.
+    $status = @{ email = $null; signed_in = $false; ends_at = $null; known = $false }
     try { $r = & $Run $ConfigDir } catch { return $status }
     if ($null -eq $r) { return $status }
     $text = (@($r.Output) | ForEach-Object { [string]$_ }) -join "`n"
@@ -68,16 +72,20 @@ function Get-LoginStatus {
         if ($line -match '^\s*Email:\s*(\S+)') { $status.email = $Matches[1] }
         elseif ($line -match '^\s*Sign-in ends:.*\(([^)]+)\)') { $status.ends_at = $Matches[1].Trim() }
     }
-    $status.signed_in = ($r.ExitCode -eq 0)
+    $status.known = (($r.ExitCode -eq 1) -or ($r.ExitCode -eq 0 -and $status.email))
+    $status.signed_in = ($status.known -and $r.ExitCode -eq 0)
     return $status
 }
 
 function Get-KnownFolders {
     # The reporter's installed Claude config folders (else the default) plus every account folder.
-    param($Config = (Read-ReporterConfig))
+    # A malformed config.json falls back to the default folder.
+    param($Config)
+    if (-not $PSBoundParameters.ContainsKey('Config')) { try { $Config = Read-ReporterConfig } catch { $Config = $null } }
     $list = New-Object Collections.Generic.List[string]
     $seen = @{}
-    $installed = @((Get-ConfigDirEntries $Config).Values | ForEach-Object { $_.config_dir } | Where-Object { $_ })
+    $installed = @()
+    try { $installed = @((Get-ConfigDirEntries $Config).Values | ForEach-Object { $_.config_dir } | Where-Object { $_ -is [string] -and $_ }) } catch { }
     if ($installed.Count -eq 0) { $installed = @(Get-DefaultConfigDir) }
     $accounts = @()
     $root = Get-AccountsRoot
@@ -101,7 +109,7 @@ function Get-LoginReport {
     $byEmail = [ordered]@{}
     foreach ($f in (Get-KnownFolders)) {
         $s = if ($Run) { Get-LoginStatus -ConfigDir $f -Run $Run } else { Get-LoginStatus -ConfigDir $f }
-        if (-not $s.email) { continue }
+        if (-not $s.known -or -not $s.email) { continue }
         $k = $s.email.ToLowerInvariant()
         if (-not $byEmail.Contains($k) -or ($s.signed_in -and -not $byEmail[$k].signed_in)) { $byEmail[$k] = $s }
     }
@@ -132,7 +140,8 @@ function Resolve-TargetFolder {
             return @{ folder = $dir; signed_in = $false }
         }
         $s = & $status $dir
-        if (-not $s.email -or ($s.email -ieq $Email)) { return @{ folder = $dir; signed_in = [bool]$s.signed_in } }
+        # A folder whose login check failed may belong to another account: treat it as taken.
+        if ($s.known -and (-not $s.email -or ($s.email -ieq $Email))) { return @{ folder = $dir; signed_in = [bool]$s.signed_in } }
     }
     throw "No free account folder for $safe"
 }
@@ -252,6 +261,7 @@ function Sync-AccountFolder {
         [Parameter(Mandatory)][string]$Target,
         [Parameter(Mandatory)][string]$Cwd
     )
+    if ((Get-ConfigDirKey $Source) -eq (Get-ConfigDirKey $Target)) { return }
     New-Item -ItemType Directory -Path $Target -Force | Out-Null
     foreach ($name in $script:SyncItems) {
         $from = Join-Path $Source $name
