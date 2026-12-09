@@ -2,7 +2,7 @@ begin;
 create extension if not exists pgtap;
 \ir support/helpers.inc
 
-select plan(22);
+select plan(30);
 
 select tests.make_admin() as admin_id \gset
 select tests.make_account('Main 1', 'main1@example.test', 'main') as m1 \gset
@@ -103,6 +103,40 @@ reset role;
 update settings set summary_tz = 'Mars/Base' where id = 1;
 select tests.as_user(:'admin_id', 'aal2');
 select is(overview_insights() ->> 'tz', 'UTC', 'insights_bad_tz: falls back to UTC');
+
+-- ---------------------------------------------------------------------------
+-- Non-UTC time zone (Asia/Kolkata, +05:30): slots, weekly totals, week boundary, backup hours
+reset role;
+delete from activity;
+update settings set summary_tz = 'Asia/Kolkata' where id = 1;
+select (date_trunc('day', now() at time zone 'Asia/Kolkata') + interval '10 hours 15 minutes') at time zone 'Asia/Kolkata' as t1 \gset
+select (date_trunc('day', now() at time zone 'Asia/Kolkata') + interval '10 hours 30 minutes') at time zone 'Asia/Kolkata' as t2 \gset
+select date_trunc('week', now() at time zone 'Asia/Kolkata') at time zone 'Asia/Kolkata' as wk \gset
+insert into activity (account_id, bucket, project, working, tokens, cost_usd) values
+  (:'m1', :'t1', 'x', true, 10, 0.5),
+  (:'m1', :'t2', 'y', true, 20, 0.25),
+  (:'b2', :'t1', 'x', true, 0, 0),
+  (:'b2', :'t1', 'y', true, 0, 0),
+  (:'b2', :'t2', 'x', true, 0, 0),
+  (:'m2', :'wk'::timestamptz, 'edge', false, 7, 0),
+  (:'m2', :'wk'::timestamptz - interval '15 minutes', 'edge', false, 1000, 0);
+select tests.as_user(:'admin_id', 'aal2');
+select is(overview_insights() ->> 'tz', 'Asia/Kolkata', 'insights_tz: configured zone used');
+select is((select e -> 'slots' from jsonb_array_elements(overview_insights() -> 'today') e where e ->> 'label' = 'Main 1'),
+  '[41, 42]'::jsonb, 'insights_today_slots: 10:15 and 10:30 local are slots 41 and 42');
+select is(jsonb_array_length(overview_insights() -> 'today'), 2,
+  'insights_today_slots: only accounts with working slots (Main 1, backup-2)');
+select is((overview_insights() ->> 'tokens_week')::bigint, 37::bigint,
+  'insights_tokens_week: includes the local week-start bucket, excludes the one before it');
+select is((overview_insights() ->> 'cost_week')::numeric, 0.75::numeric,
+  'insights_cost_week: summed for this week');
+select is((select (e ->> 'hours')::numeric from jsonb_array_elements(overview_insights() -> 'backups') e
+            where e ->> 'label' = 'backup-2'), 0.5::numeric,
+  'insights_backup_hours: 2 distinct buckets across 2 projects = 0.5 h');
+select is(overview_insights() -> 'tokens_daily' -> 13 ->> 'day', to_char(now() at time zone 'Asia/Kolkata', 'YYYY-MM-DD'),
+  'insights_tz: last day is today in the configured zone');
+select is(((overview_insights() -> 'tokens_daily' -> 13) ->> 'main')::bigint, 30::bigint,
+  'insights_tz: today main tokens bucketed by local day');
 
 select * from finish();
 rollback;
