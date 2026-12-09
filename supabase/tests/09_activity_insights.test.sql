@@ -83,9 +83,10 @@ select is(overview_insights() ->> 'limits_week' || '/' || (overview_insights() -
 
 reset role;
 delete from activity;
--- project pN gets exactly N working buckets
+-- project pN gets exactly N working buckets, anchored at the UTC week start so the result does not
+-- depend on the weekday or time of day the suite runs
 insert into activity (account_id, bucket, project, working, tokens)
-  select :'m1', date_bin('15 minutes', now(), timestamptz '2000-01-01 00:00:00+00') - (k * interval '15 minutes'),
+  select :'m1', (date_trunc('week', now() at time zone 'UTC') at time zone 'UTC') + (k * interval '15 minutes'),
          'p' || p, true, 1
     from generate_series(1, 9) p, generate_series(0, 8) k
    where k < p;
@@ -118,8 +119,9 @@ insert into activity (account_id, bucket, project, working, tokens, cost_usd) va
   (:'b2', :'t1', 'x', true, 0, 0),
   (:'b2', :'t1', 'y', true, 0, 0),
   (:'b2', :'t2', 'x', true, 0, 0),
-  (:'m2', :'wk'::timestamptz, 'edge', false, 7, 0),
-  (:'m2', :'wk'::timestamptz - interval '15 minutes', 'edge', false, 1000, 0);
+  -- backup account (not 'main'), so the main-token day total stays 30 even when the week start is today (Monday)
+  (:'b1', :'wk'::timestamptz, 'edge', false, 7, 0),
+  (:'b1', :'wk'::timestamptz - interval '15 minutes', 'edge', false, 1000, 0);
 select tests.as_user(:'admin_id', 'aal2');
 select is(overview_insights() ->> 'tz', 'Asia/Kolkata', 'insights_tz: configured zone used');
 select is((select e -> 'slots' from jsonb_array_elements(overview_insights() -> 'today') e where e ->> 'label' = 'Main 1'),
