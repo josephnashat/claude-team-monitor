@@ -2,7 +2,7 @@
 import { db } from './db.js';
 import { h } from './dom.js';
 import { optionGroups, switchStatusText, semverLt } from './logic.js';
-import { fmtDate } from './page.js';
+import { fmtDate, onStop } from './page.js';
 
 const POLL_MS = 3000;
 export const OPEN_STATUSES = ['pending', 'picked_up', 'started', 'needs_sign_in'];
@@ -56,18 +56,27 @@ function accountLine(a) {
 }
 
 // Opens the switch dialog for one or more sessions (rows of `sessions`, all on one PC).
-// onDone() runs once when the dialog closes, so the caller can refresh.
+// onDone() runs once when the dialog closes, so the caller can refresh. Leaving the page
+// closes the dialog without calling onDone (it belongs to the page that is gone).
 export function openSwitchPicker(sessionRowIds, onDone) {
   const body = h('div', { class: 'sw-body' }, h('p', { class: 'muted' }, 'Loading...'));
   const closeBtn = h('button', { type: 'button', onclick: () => dlg.close() }, 'Close');
   const dlg = h('dialog', { class: 'switch-dialog', 'aria-labelledby': 'switch-title' },
     h('h2', { id: 'switch-title' }, 'Switch account'), body, h('div', { class: 'actions' }, closeBtn));
   let poll = null;
+  let stopped = false;
   dlg.addEventListener('close', () => {
     clearTimeout(poll);
     poll = null;
     dlg.remove();
-    if (onDone) onDone();
+    if (onDone && !stopped) onDone();
+  });
+  onStop(() => {
+    stopped = true;
+    clearTimeout(poll);
+    poll = null;
+    if (dlg.open) dlg.close();
+    else dlg.remove();
   });
   document.body.append(dlg);
   dlg.showModal();
@@ -111,17 +120,20 @@ export function openSwitchPicker(sessionRowIds, onDone) {
     };
 
     const send = async (mode) => {
-      const buttons = actions.querySelectorAll('button');
-      buttons.forEach((b) => { b.disabled = true; });
+      const target = chosen;
+      // Lock the choice (radios and both buttons) while the request is in flight.
+      const controls = [...body.querySelectorAll('input[name="switch-target"]:not([disabled])'),
+        ...actions.querySelectorAll('button')];
+      controls.forEach((c) => { c.disabled = true; });
       error.replaceChildren();
       try {
         const { data, error: e } = await db.rpc('request_switch',
-          { p_sessions: sessionRowIds, p_account: chosen.id, p_mode: mode });
+          { p_sessions: sessionRowIds, p_account: target.id, p_mode: mode });
         if (e) throw e;
-        if (dlg.isConnected) drawStatus(opts, chosen, data || []);
+        if (dlg.isConnected) drawStatus(opts, target, data || []);
       } catch (e) {
         if (!dlg.isConnected) return;
-        buttons.forEach((b) => { b.disabled = false; });
+        controls.forEach((c) => { c.disabled = false; });
         error.replaceChildren(fail(e));
       }
     };
@@ -147,17 +159,21 @@ export function openSwitchPicker(sessionRowIds, onDone) {
     const refresh = async () => {
       clearTimeout(poll); // a Cancel click refreshes early: keep a single polling loop
       poll = null;
-      const { data, error: e } = await db.from('switch_requests').select('*').in('id', ids).order('id');
-      if (!dlg.isConnected) return;
-      if (e) error.replaceChildren(fail(e));
-      else {
+      let again = true; // on any error keep polling while the dialog is open
+      try {
+        const { data, error: e } = await db.from('switch_requests').select('*').in('id', ids).order('id');
+        if (e) throw e;
+        if (!dlg.isConnected) return;
         error.replaceChildren();
         list.replaceChildren(...data.map((r) => h('li', null,
           h('strong', null, titles.get(r.session_id) || r.session_id), ' ',
           switchStatusBadge(r, target.label),
           r.status === 'pending' ? cancelSwitchButton(r, refresh) : null)));
+        again = data.some((r) => OPEN_STATUSES.includes(r.status));
+      } catch (e) {
+        if (dlg.isConnected) error.replaceChildren(fail(e));
       }
-      if (e || data.some((r) => OPEN_STATUSES.includes(r.status))) {
+      if (again && dlg.isConnected && !stopped) {
         clearTimeout(poll);
         poll = setTimeout(refresh, POLL_MS);
       }
