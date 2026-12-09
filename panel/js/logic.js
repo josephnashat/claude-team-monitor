@@ -297,3 +297,68 @@ export function switchStatusText(req, label) {
     default: return String(req?.status ?? '');
   }
 }
+
+// ---- Session table ----
+
+const PROMPT_MIN_VERSION = '1.2.0';
+const OPEN_STATUSES = new Set(['pending', 'picked_up', 'started', 'needs_sign_in']);
+const updateReporter = 'update the reporter on this PC';
+
+const accountLabel = (accountsById, id) => {
+  const a = accountsById instanceof Map ? accountsById.get(id) : accountsById?.[id];
+  return a?.label ?? 'another account';
+};
+
+// Why a row cannot be selected for a switch (or a prompt, with minVersion/limit), else null.
+function blockReason(session, device, ctx, minVersion, checkLimit) {
+  const { now, idleAlertHours = 3, sessions = [], requests = [], accountsById, blockedAccountIds } = ctx || {};
+  const mine = requests.filter((r) => r.device_id === session.device_id && r.session_id === session.session_id);
+  const latestSwitch = mine.filter((r) => r.kind !== 'prompt')
+    .reduce((a, r) => (!a || ms(r.updated_at ?? 0) >= ms(a.updated_at ?? 0) ? r : a), null);
+  if (movedAway(session, sessions, latestSwitch)) {
+    const newer = sessions.find((o) => o !== session && o.id !== session.id
+      && o.device_id === session.device_id && o.session_id === session.session_id
+      && o.account_id !== session.account_id && ms(o.last_seen_at) > ms(session.last_seen_at));
+    return `moved to ${accountLabel(accountsById, newer ? newer.account_id : latestSwitch.to_account)}`;
+  }
+  if (mine.some((r) => OPEN_STATUSES.has(r.status))) return 'switch in progress';
+  const staleMs = 2 * (Number(idleAlertHours) || 3) * HOUR;
+  const busy = session.state === 'working'
+    && (session.last_working_at == null || ms(now) - ms(session.last_working_at) <= staleMs);
+  if (busy) return 'busy working';
+  if (checkLimit && (blockedAccountIds instanceof Set ? blockedAccountIds.has(session.account_id)
+    : (blockedAccountIds || []).includes(session.account_id))) return 'account at limit: switch it instead';
+  if (!device?.reporter_version || semverLt(device.reporter_version, minVersion)) return updateReporter;
+  return null;
+}
+
+export function rowBlockReason(session, device, ctx) {
+  return blockReason(session, device, ctx, SWITCH_MIN_VERSION, false);
+}
+
+export function promptBlockReason(session, device, ctx) {
+  return blockReason(session, device, ctx, PROMPT_MIN_VERSION, true);
+}
+
+export function limitText(pct, resetsAt, now, name) {
+  if (pct == null) return `${name} -`;
+  if (resetsAt != null && ms(resetsAt) < ms(now)) return `${name} reset`;
+  return `${name} ${pct}%`;
+}
+
+export function promptStatusText(req) {
+  switch (req?.status) {
+    case 'pending': return 'Prompt waiting for the PC…';
+    case 'picked_up': return 'PC is opening the session…';
+    case 'started': return 'Waiting for the answer…';
+    case 'answered': {
+      const t = req.answered_at ?? req.updated_at;
+      const hm = t == null ? '' : new Date(ms(t)).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
+      return `Answered ${hm}`;
+    }
+    case 'failed': return `Prompt failed: ${req.reason || 'unknown'}`;
+    case 'expired': return 'Prompt expired';
+    case 'cancelled': return 'Cancelled';
+    default: return String(req?.status ?? '');
+  }
+}
