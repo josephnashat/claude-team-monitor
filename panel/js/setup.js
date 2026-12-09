@@ -100,16 +100,9 @@ function accountsSection() {
 }
 
 // ---- Devices ----
-let issued = null; // plain token; held in memory only while this page is open
-
-function installCommand(token) {
-  return `powershell -ExecutionPolicy Bypass -File install.ps1 -SupabaseUrl ${SUPABASE_URL} -AnonKey ${SUPABASE_ANON_KEY} -DeviceToken ${token}`;
-}
-
-function tokenCard(box, name, token) {
-  const area = h('textarea', { readonly: true, rows: 4, 'aria-label': 'Install command' }, installCommand(token));
-  const status = h('small', { role: 'status' });
-  const copy = h('button', { type: 'button', onclick: async () => {
+// A Copy button for a readonly textarea; falls back to selecting the text.
+function copyButton(area, status) {
+  return h('button', { type: 'button', onclick: async () => {
     try {
       await navigator.clipboard.writeText(area.value);
       status.textContent = 'Copied.';
@@ -119,6 +112,50 @@ function tokenCard(box, name, token) {
       status.textContent = 'Copy was refused. The text is selected, press Ctrl+C.';
     }
   } }, 'Copy');
+}
+
+// ---- Install the reporter (static: links and steps, no data) ----
+const REPO_URL = 'https://github.com/josephnashat/claude-team-monitor';
+const ZIP_URL = `${REPO_URL}/archive/refs/heads/main.zip`;
+const UPDATE_COMMAND = 'powershell -ExecutionPolicy Bypass -File install.ps1';
+
+function commandBox(label, text) {
+  const area = h('textarea', { readonly: true, rows: 2, 'aria-label': label }, text);
+  const status = h('small', { role: 'status' });
+  return h('div', null, area, h('div', { class: 'actions' }, copyButton(area, status), status));
+}
+
+function installSection() {
+  const link = (href, text) => h('a', { href, target: '_blank', rel: 'noopener' }, text);
+  return h('section', { class: 'card setup' },
+    h('h2', null, 'Install the reporter'),
+    h('p', null, 'Code: ', link(REPO_URL, REPO_URL), ' \u00b7 ', link(ZIP_URL, 'Download ZIP')),
+    h('h3', null, 'New computer'),
+    h('ol', null,
+      h('li', null, 'Below, under Devices, create a device and copy its install command (shown once).'),
+      h('li', null, 'On that computer, download the ZIP above and unzip it.'),
+      h('li', null, 'Open the unzipped folder, then its reporter folder. Click the address bar, type powershell, press Enter.'),
+      h('li', null, 'Paste the install command and press Enter. It should end with "Test call result: ok".'),
+      h('li', null, 'Restart Claude Code.')),
+    h('h3', null, 'Update a computer that already has it'),
+    h('ol', null,
+      h('li', null, 'Download the ZIP above, unzip it, and open PowerShell in its reporter folder (as above).'),
+      h('li', null, 'Run this command. It reuses the saved settings, so no device token is needed:'),
+      ),
+    commandBox('Update command', UPDATE_COMMAND),
+    h('p', { class: 'muted' }, 'If that computer was installed with -ConfigDir, add -ConfigDir "<folder>". Then restart Claude Code.'));
+}
+
+let issued = null; // plain token; held in memory only while this page is open
+
+function installCommand(token) {
+  return `powershell -ExecutionPolicy Bypass -File install.ps1 -SupabaseUrl ${SUPABASE_URL} -AnonKey ${SUPABASE_ANON_KEY} -DeviceToken ${token}`;
+}
+
+function tokenCard(box, name, token) {
+  const area = h('textarea', { readonly: true, rows: 4, 'aria-label': 'Install command' }, installCommand(token));
+  const status = h('small', { role: 'status' });
+  const copy = copyButton(area, status);
   const done = h('button', { type: 'button', class: 'link', onclick: () => { issued = null; box.replaceChildren(); } }, 'Done, hide it');
   box.replaceChildren(h('div', { class: 'token-card' },
     h('strong', null, `Device "${name}" created.`),
@@ -264,5 +301,5 @@ function housekeepingSection() {
 
 export function renderSetup(main) {
   stopPage();
-  main.replaceChildren(h('h1', null, 'Setup'), accountsSection(), devicesSection(), alertsSection(), housekeepingSection());
+  main.replaceChildren(h('h1', null, 'Setup'), installSection(), accountsSection(), devicesSection(), alertsSection(), housekeepingSection());
 }
