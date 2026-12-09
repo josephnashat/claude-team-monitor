@@ -83,3 +83,15 @@ Cards in one row (wrap on narrow screens), then charts in a two-column grid (one
 ## Left to the builder
 
 Exact colours and sizes, SVG vs CSS bars, file split inside `panel/js/` (a new `insights.js` is expected), function and column names not fixed above.
+
+## Addendum (owner, 2026-12-09): `/notify-joe` developer notifications
+
+**Why:** a developer working in Claude Code on any monitored PC can ping the owner ("Joe") — now, or later when something becomes true — on Telegram and on the dashboard.
+
+**Behaviour (owner's choices: option B, only the owner receives):**
+- The installer adds a Claude Code custom command `/notify-joe` to every Claude config folder it installs into (`<config dir>/commands/notify-joe.md`); uninstall removes it.
+- `/notify-joe <text>` sends now. `/notify-joe when <condition>: <text>` makes Claude keep working and send only when the condition is true (tests pass, task done, build fails …). If the condition can never be checked or becomes impossible, Claude tells the developer instead of sending.
+- Claude sends by running the reporter's `notify.ps1` with the text (and the condition, if any). The text is exactly what the developer wrote, never Claude's own summary of the work, never prompts/replies or secrets.
+- Server: anon RPC `notify(p_token, p_payload)` (device token like `report()`): stores the notification (device, account, project, text ≤ 500 chars, condition ≤ 200 chars, time) and queues Telegram: `📣 <device name> · <account label> (<project>): <text>` plus a second line `Condition met: <condition>` when given. Rate limit: 20 per device per hour; extra ones are refused with a clear message. Revoked or bad tokens are refused.
+- Dashboard: a "Notifications" section on the Overview, newest first, last 7 days (up to 20): time, device, account, project, text, condition; each with ✕ to hide it.
+- Cost: each use goes through Claude, so it uses a few hundred tokens of that account; nothing else changes.

@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Add insight cards and charts to the Overview, an expandable session list per account, dismissable warnings, and an "available again" Telegram alert.
+**Goal:** Add insight cards and charts to the Overview, an expandable session list per account, dismissable warnings, an "available again" Telegram alert, and a `/notify-joe` Claude Code command that notifies the owner on Telegram and the dashboard.
 
 **Architecture:** A trigger on `sessions` records 15-minute activity buckets (working flag, token and cost deltas, project); one admin-only RPC `overview_insights()` aggregates them in the database. Warning dismissals are stored per (device, kind) with a fingerprint so a recurrence shows again. A new 5-minute cron job resolves limit events and queues "available again" alerts. The panel draws cards and bars with plain DOM/CSS via `h()`.
 
@@ -133,10 +133,50 @@
 - [ ] **Step 2:** `npm run test:panel` pass; serve locally against the local stack (`npx supabase start`, `npx serve panel` with `config.local.js`) and check: cards show, strips render, expanding "+N more" lists sessions and stays expanded after refresh, ✕ hides a warning and it stays hidden after reload.
 - [ ] **Step 3:** Commit `feat(panel): overview insights, session drill-down, dismissable warnings`.
 
-### Task 6: Docs
+### Task 6: `notify()` RPC (database)
 
-**Files:** Modify `README.md` — one short section "Overview insights and alerts": what the cards/charts mean, that ✕ hides a warning until it happens again, and the new "available again" Telegram message.
+**Files:**
+- Create: `supabase/migrations/20261209000004_notify.sql`
+- Modify: `supabase/tests/support/helpers.inc` (truncate `public.notifications`)
+- Test: `supabase/tests/12_notify.test.sql`
 
-- [ ] **Step 1:** Edit. **Step 2:** Commit `docs: overview insights and available-again alert`.
+**Interfaces:**
+- Produces table `notifications(id bigserial pk, device_id uuid → devices on delete set null, account_id uuid → accounts on delete set null, project text, text text not null, condition text, created_at timestamptz not null default now(), dismissed_at timestamptz)`; RLS admin select only.
+- Produces `notify(p_token text, p_payload jsonb) returns text` — SECURITY DEFINER, granted to anon. Payload `{ "account": {"email": text}|null, "project": text|null, "text": text, "condition": text|null }`. Returns `'ok'`, `'bad_token'` (unknown/revoked token, via `device_from_token`), `'bad_payload'` (text missing/blank or not a string), `'rate_limited'` (≥ 20 notifications from this device in the last hour). Text trimmed and cut to 500 chars, condition to 200, project to 200. Account resolved by email (citext); unknown email → account_id null (still accepted). Queues alert key `notify:<id>` with message exactly `📣 <device name> · <account label or 'unknown account'> (<project or 'no project'>): <text>` and, when condition present, `\nCondition met: <condition>`.
+- Produces `dismiss_notification(p_id bigint) returns void` — admin RPC, sets dismissed_at.
+
+- [ ] **Step 1: Failing tests:** `notify_ok_queues_alert` (exact message, with and without condition); `notify_bad_token`; `notify_revoked_token`; `notify_blank_text` → bad_payload; `notify_truncates` (600-char text stored as 500); `notify_rate_limit` (21st in an hour → rate_limited); `notify_unknown_account_ok`; `notifications_admin_read_only` (anon select → 0 rows; aal1 admin → 0 rows); `dismiss_notification_admin_only`.
+- [ ] **Step 2:** FAIL. **Step 3:** implement. **Step 4:** pass.
+- [ ] **Step 5:** Commit `feat(db): developer notifications`.
+
+### Task 7: `/notify-joe` command and `notify.ps1` (reporter)
+
+**Files:**
+- Create: `reporter/notify.ps1`, `reporter/commands/notify-joe.md`
+- Modify: `reporter/install.ps1`, `reporter/uninstall.ps1`, `reporter/ClaudeMonitor.psm1` (only if a shared helper is needed)
+- Test: `reporter/tests/Notify.Tests.ps1`, `reporter/tests/Install.Tests.ps1`
+
+**Interfaces:**
+- `notify.ps1 -Message <string> [-Condition <string>]`: reads config like the other scripts (`Read-ReporterConfig`, `Resolve-ClaudeConfigDir`, `Get-ClaudeAccount`); project = leaf of `$env:CLAUDE_PROJECT_DIR`, else leaf of the current directory; posts `{account:{email}, project, text, condition}` to `rest/v1/rpc/notify` (same headers/TLS as `Invoke-ReportCall`, timeout 10 s), **synchronously**; prints exactly one line: `Notification sent.` on 'ok', otherwise `Notification not sent: <result or error>`; exit code 0 on ok, 1 otherwise. Never writes the text to reporter.log (log only the result).
+- `commands/notify-joe.md`: Claude Code custom command with frontmatter `description: Notify Joe (the monitor owner) on Telegram and the dashboard, now or when a condition becomes true` and `argument-hint: [when <condition>:] <message>`. Body instructs Claude: parse `$ARGUMENTS`; if it starts with `when ` and contains `:`, the part before the first `:` (without `when `) is the condition and the rest is the message — keep working on the current task and run the command only once the condition is verifiably true (tell the developer, without sending, if it cannot be checked or turns out false); otherwise send immediately. Command: `powershell -NoProfile -ExecutionPolicy Bypass -File "<reporter home>/notify.ps1" -Message '<message>' [-Condition '<condition>']` with single quotes doubled inside values — the installer writes the real reporter home path (forward slashes) into the file. Send the developer's message verbatim; never add code, prompts, file contents or secrets. Report the script's output line to the developer.
+- `install.ps1`: copies `notify.ps1`, writes `<config dir>/commands/notify-joe.md` (create `commands` if missing; overwrite our own file). `uninstall.ps1`: deletes that file for the folder being uninstalled.
+
+- [ ] **Step 1: Failing Pester tests:** notify.ps1 posts the right body (reuse the local HTTP listener pattern from Install.Tests), prints `Notification sent.` and exits 0 on 'ok'; prints `Notification not sent: rate_limited` and exits 1; a message with quotes, `$` and backticks arrives byte-exact; reporter.log does not contain the message text. Install test: command file exists in the temp config dir with the reporter home path substituted; uninstall removes it.
+- [ ] **Step 2:** FAIL. **Step 3:** implement. **Step 4:** `npm run test:reporter` pass (baseline 68 + new).
+- [ ] **Step 5:** Commit `feat(reporter): /notify-joe command`.
+
+### Task 8: Notifications on the Overview (panel)
+
+**Files:** Create `panel/js/notifications.js` (export `renderNotifications(list, now, onDismiss) -> HTMLElement|null`); modify `panel/js/overview.js`, `panel/styles.css`.
+
+- Load `notifications` (dismissed_at is null, created in the last 7 days, newest first, limit 20); join device name and account label client-side from the already-loaded devices/accounts.
+- Section "Notifications" above the insight cards, only when non-empty: each item shows `ago`, device · account, project, the text, "Condition: …" when present, and a ✕ (`aria-label="Dismiss notification"`) calling `dismiss_notification` then refreshing. Text rendered via `h()` only.
+- [ ] **Step 1:** Implement. **Step 2:** check locally (call `notify` via curl with a local device token; item appears; ✕ hides it). **Step 3:** Commit `feat(panel): notifications on the overview`.
+
+### Task 9: Docs
+
+**Files:** Modify `README.md` — short sections "Overview insights and alerts" (cards/charts, ✕ hides a warning until it recurs, the "available again" Telegram message) and "Notify Joe from Claude Code" (`/notify-joe text`, `/notify-joe when <condition>: text`, reinstall the reporter on each PC to get the command, small token cost per use).
+
+- [ ] **Step 1:** Edit. **Step 2:** Commit `docs: insights, available-again and /notify-joe`.
 
 Deployment (db push to the live project, push to main) is done by the controller after the final review, with the owner's go-ahead.
