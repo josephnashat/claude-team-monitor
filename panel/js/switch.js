@@ -1,7 +1,7 @@
 // Account switch UI: the picker dialog and the status badge.
 import { db } from './db.js';
 import { h } from './dom.js';
-import { optionGroups, switchStatusText, semverLt } from './logic.js';
+import { optionGroups, switchStatusText, semverLt, limitText, optionalResult } from './logic.js';
 import { fmtDate, onStop } from './page.js';
 
 const POLL_MS = 3000;
@@ -46,10 +46,10 @@ export function cancelSwitchButton(req, onDone) {
   return h('span', { class: 'sw-cancel' }, btn, err);
 }
 
-const pct = (v) => (v == null ? '-' : `${v}%`);
-
-function accountLine(a) {
-  const parts = [a.label, a.kind, `5h ${pct(a.five_hour_pct)}`, `week ${pct(a.seven_day_pct)}`];
+// `st` is the account's account_status row (for the reset times), when it could be read.
+function accountLine(a, st, now) {
+  const parts = [a.label, a.kind, limitText(a.five_hour_pct, st?.five_hour_resets_at, now, '5h'),
+    limitText(a.seven_day_pct, st?.seven_day_resets_at, now, 'week')];
   let reason = a.reason;
   if (reason && a.resets_at && reason.startsWith('at limit until')) reason = `at limit until ${fmtDate(a.resets_at)}`;
   return [parts.join(' · '), reason ? h('small', null, reason) : null];
@@ -84,10 +84,14 @@ export function openSwitchPicker(sessionRowIds, onDone) {
   const fail = (e) => h('p', { class: 'error', role: 'alert' }, e.message || String(e));
 
   (async () => {
-    const { data, error } = await db.rpc('switch_options', { p_sessions: sessionRowIds });
+    const [{ data, error }, status] = await Promise.all([
+      db.rpc('switch_options', { p_sessions: sessionRowIds }),
+      // Optional: only used to show "5h reset" / "week reset" once a window has reset.
+      optionalResult(db.from('account_status').select('account_id, five_hour_resets_at, seven_day_resets_at'), 8000),
+    ]);
     if (!dlg.isConnected) return;
     if (error) { body.replaceChildren(fail(error)); return; }
-    drawPicker(data);
+    drawPicker(data, new Map((status.error ? [] : status.data).map((x) => [x.account_id, x])));
   })().catch((e) => { if (dlg.isConnected) body.replaceChildren(fail(e)); });
 
   function sessionList(opts) {
@@ -98,7 +102,8 @@ export function openSwitchPicker(sessionRowIds, onDone) {
     ];
   }
 
-  function drawPicker(opts) {
+  function drawPicker(opts, statusBy) {
+    const now = new Date();
     if (!opts.device.capable) {
       body.replaceChildren(...sessionList(opts), h('p', { class: 'error' }, UPDATE_REPORTER));
       return;
@@ -114,8 +119,10 @@ export function openSwitchPicker(sessionRowIds, onDone) {
       const note = a.group === 'sign_in'
         ? h('p', { class: 'muted' }, `This PC is not signed in to ${a.label} yet: the developer will be asked to sign in.`)
         : null;
-      const auto = h('button', { type: 'button', class: 'primary', onclick: () => send('auto') }, 'Auto switch');
-      const dev = h('button', { type: 'button', onclick: () => send('developer') }, 'Send to developer');
+      // An account this PC is not signed in to cannot be switched to automatically.
+      const auto = a.group === 'sign_in' ? null
+        : h('button', { type: 'button', class: 'primary', onclick: () => send('auto') }, 'Auto switch');
+      const dev = h('button', { type: 'button', class: auto ? null : 'primary', onclick: () => send('developer') }, 'Send to developer');
       actions.replaceChildren(h('div', { class: 'actions' }, auto, dev), note);
     };
 
@@ -143,7 +150,7 @@ export function openSwitchPicker(sessionRowIds, onDone) {
         groups[g].map((a) => h('label', { class: 'sw-option' },
           h('input', { type: 'radio', name: 'switch-target', value: a.id, disabled: g === 'unavailable',
             onchange: () => choose(a) }),
-          h('span', null, ...accountLine(a))))));
+          h('span', null, ...accountLine(a, statusBy.get(a.id), now))))));
 
     body.replaceChildren(...sessionList(opts),
       ...(lists.length ? lists : [h('p', { class: 'muted' }, 'No other accounts.')]),

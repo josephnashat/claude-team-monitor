@@ -1,7 +1,7 @@
 process.env.TZ = 'UTC';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, switchable, stuckGroups, optionGroups, switchStatusText, movedAway, rowBlockReason, promptBlockReason, limitText, promptStatusText } from '../js/logic.js';
+import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, switchable, stuckGroups, optionGroups, switchStatusText, movedAway, rowBlockReason, promptBlockReason, limitText, promptStatusText, atLimitAccountIds } from '../js/logic.js';
 
 const now = new Date('2026-12-08T12:00:00Z');
 const minAgo = (m) => new Date(now.getTime() - m * 60000).toISOString();
@@ -396,4 +396,15 @@ test('promptStatusText: one text per status', () => {
   assert.equal(t('failed'), 'Prompt failed: unknown');
   assert.equal(t('expired'), 'Prompt expired');
   assert.equal(t('cancelled'), 'Cancelled');
+});
+test('atLimitAccountIds: a window at 100% with a future reset', () => {
+  const soon = new Date(now.getTime() + 60000).toISOString();
+  const rows = [
+    { account_id: 'a1', five_hour_pct: 100, five_hour_resets_at: soon, seven_day_pct: 10, seven_day_resets_at: soon },
+    { account_id: 'a2', five_hour_pct: 20, five_hour_resets_at: soon, seven_day_pct: 100, seven_day_resets_at: soon },
+    { account_id: 'a3', five_hour_pct: 100, five_hour_resets_at: minAgo(1), seven_day_pct: 99, seven_day_resets_at: soon },
+    { account_id: 'a4', five_hour_pct: 100, five_hour_resets_at: null, seven_day_pct: null, seven_day_resets_at: null },
+  ];
+  assert.deepEqual([...atLimitAccountIds(rows, now)].sort(), ['a1', 'a2']);
+  assert.equal(atLimitAccountIds(null, now).size, 0);
 });

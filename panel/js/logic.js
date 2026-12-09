@@ -362,3 +362,14 @@ export function promptStatusText(req) {
     default: return String(req?.status ?? '');
   }
 }
+
+// Accounts with a 5-hour or weekly window at 100% and a future reset (as account_blocked() reads
+// account_status; unresolved limit events are left to the server, which refuses those too).
+export function atLimitAccountIds(statusRows, now) {
+  const out = new Set();
+  const hit = (pct, resetsAt) => pct != null && pct >= 100 && resetsAt != null && ms(resetsAt) > ms(now);
+  for (const s of statusRows || []) {
+    if (hit(s.five_hour_pct, s.five_hour_resets_at) || hit(s.seven_day_pct, s.seven_day_resets_at)) out.add(s.account_id);
+  }
+  return out;
+}

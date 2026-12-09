@@ -1,8 +1,8 @@
 import { db } from './db.js';
 import { h } from './dom.js';
-import { liveState, ago, toCsv, groupTotals, switchable, movedAway } from './logic.js';
+import { liveState, ago, toCsv, groupTotals, atLimitAccountIds } from './logic.js';
 import { mountPage, check, fmtDate, fmtDuration } from './page.js';
-import { openSwitchPicker, switchCapable, UPDATE_REPORTER } from './switch.js';
+import { sessionContext, sessionTable } from './overview.js';
 
 const SESSION_LIMIT = 500;
 const HISTORY_LIMIT = 100;
@@ -11,6 +11,8 @@ const ACCOUNT_STATE = { free: 'free', in_use: 'in use', possibly_free: 'possibly
 const CSV_COLUMNS = ['title', 'device', 'win_user', 'cwd', 'branch', 'local_ip', 'public_ip',
   'started_at', 'ended_at', 'duration_min', 'model', 'input_tokens', 'output_tokens', 'cost_usd'];
 const NONE = '(none)';
+const LIVE_WINDOW_MS = 10 * 60000;
+const REQUEST_LIMIT = 500;
 
 export function renderAccount(main, routeName) {
   const id = decodeURIComponent(routeName.slice('account-'.length));
@@ -18,7 +20,8 @@ export function renderAccount(main, routeName) {
 
   const load = async () => {
     const since = new Date(Date.now() - state.days * 86400000).toISOString();
-    const [acct, sessions, history, events, devices, settings] = await Promise.all([
+    const liveSince = new Date(Date.now() - LIVE_WINDOW_MS).toISOString();
+    const [acct, sessions, history, events, devices, settings, live, accounts, status] = await Promise.all([
       db.from('accounts').select('*').eq('id', id).maybeSingle(),
       db.from('sessions').select('*').eq('account_id', id).gte('started_at', since)
         .order('started_at', { ascending: false }).limit(SESSION_LIMIT),
@@ -28,31 +31,33 @@ export function renderAccount(main, routeName) {
         .order('at', { ascending: false }),
       db.from('devices').select('id, name, reporter_version, revoked_at'),
       db.from('settings').select('idle_alert_hours').eq('id', 1).maybeSingle(),
+      db.from('sessions').select('*').eq('account_id', id).neq('state', 'ended').gte('last_seen_at', liveSince)
+        .order('last_seen_at', { ascending: false }),
+      db.from('accounts').select('id, label'),
+      db.from('account_status').select('*').eq('account_id', id),
     ]);
-    check(acct, sessions, history, events, devices, settings);
-    // Rows of the open sessions under any account, and their switch requests: a session that moved
-    // to another account keeps its old row here, which cannot be switched again.
-    const openIds = [...new Set(sessions.data.filter((s) => s.state !== 'ended' && s.ended_at == null).map((s) => s.session_id))];
+    check(acct, sessions, history, events, devices, settings, live, accounts, status);
+    // Rows of the live sessions under any account, and their switch and prompt requests: a session
+    // that moved to another account keeps its old row here, which cannot be switched again.
+    const openIds = [...new Set(live.data.map((s) => s.session_id))];
     let peers = [];
-    const latestReq = new Map();
+    let requests = [];
     if (openIds.length) {
       const [rows, reqs] = await Promise.all([
         db.from('sessions').select('id, device_id, session_id, account_id, last_seen_at').in('session_id', openIds),
-        db.from('switch_requests').select('device_id, session_id, to_account, status, created_at').in('session_id', openIds)
-          .order('created_at', { ascending: false }),
+        db.from('switch_requests').select('*').in('session_id', openIds)
+          .order('created_at', { ascending: false }).limit(REQUEST_LIMIT),
       ]);
       check(rows);
       peers = rows.data;
-      // Optional: without requests only the newer-row rule applies.
-      for (const r of reqs.error ? [] : reqs.data) {
-        const k = `${r.device_id}|${r.session_id}`;
-        if (!latestReq.has(k)) latestReq.set(k, r);
-      }
+      // Optional: without requests only the newer-row rule applies and no prompt answers show.
+      requests = reqs.error ? [] : reqs.data;
     }
     return { now: new Date(), acct: acct.data, sessions: sessions.data, history: history.data,
-      idleHours: settings.data?.idle_alert_hours, peers, latestReq,
+      idleHours: settings.data?.idle_alert_hours, live: live.data, peers, requests,
+      labels: new Map(accounts.data.map((a) => [a.id, a.label])), status: status.data,
       events: events.data, devices: new Map(devices.data.map((d) => [d.id, d.name])),
-      deviceRows: new Map(devices.data.map((d) => [d.id, d])) };
+      deviceRows: devices.data };
   };
 
   const reload = mountPage(main, load, (d) => draw(main, d, state, reload));
@@ -107,7 +112,7 @@ function draw(main, d, state, reload) {
   const drawResults = () => {
     const f = rows.filter((r) => (!state.device || r.device === state.device)
       && (!state.project || r.project_key === state.project));
-    results.replaceChildren(...resultsView(f, d, rows.length >= SESSION_LIMIT, state, reload));
+    results.replaceChildren(...resultsView(f, rows.length >= SESSION_LIMIT, state));
   };
 
   const devices = [...new Set(rows.map((r) => r.device))].sort();
@@ -127,13 +132,22 @@ function draw(main, d, state, reload) {
       h('select', { onchange: (e) => { state.project = e.target.value; drawResults(); } },
         opts(projects, state.project, 'All projects'))));
 
-  main.replaceChildren(header, filters, results, history, events);
+  const ctx = sessionContext({
+    now: d.now, idle: d.idleHours, sessions: [...d.live, ...d.peers], requests: d.requests,
+    labels: d.labels, devices: d.deviceRows, blocked: atLimitAccountIds(d.status, d.now), refresh: reload,
+  });
+  const liveRows = d.live.filter((s) => liveState([s], d.now, d.idleHours) !== 'offline');
+  const liveSection = h('section', null,
+    h('h2', null, 'Live sessions', h('span', { class: 'count' }, liveRows.length)),
+    liveRows.length === 0 ? h('p', { class: 'muted' }, 'No live sessions.') : sessionTable(a.id, liveRows, ctx));
+
+  main.replaceChildren(header, liveSection, filters, results, history, events);
   drawResults();
 }
 
 const RANGE_LABEL = (days) => (RANGES.find((r) => r[0] === days) || [0, `last ${days} days`])[1].toLowerCase();
 
-function resultsView(f, d, truncated, state, reload) {
+function resultsView(f, truncated, state) {
   const money = (n) => `$${Number(n).toFixed(2)}`;
   const totals = (title, key) => {
     const t = groupTotals(f, key).sort((x, y) => y.cost - x.cost);
@@ -164,31 +178,12 @@ function resultsView(f, d, truncated, state, reload) {
     h('h2', null, 'Sessions', h('span', { class: 'count' }, f.length), copy, status),
     truncated ? h('div', { class: 'banner', role: 'status' },
       `Showing only the latest ${SESSION_LIMIT} sessions in the ${RANGE_LABEL(state.days)}. Narrow the date range to see older ones.`) : null,
-    f.length === 0 ? h('p', { class: 'muted' }, 'No sessions match.') : h('div', { class: 'sessions' }, f.map((s) => sessionItem(s, d, reload))));
+    f.length === 0 ? h('p', { class: 'muted' }, 'No sessions match.') : h('div', { class: 'sessions' }, f.map(sessionItem)));
 
   return [log, totals('Totals by project', 'project_key'), totals('Totals by device', 'device')];
 }
 
-// Switch button for a session that has not ended; disabled when the PC's reporter is too old.
-function switchButton(s, d, reload) {
-  if (s.state === 'ended' || s.ended_at != null) return null;
-  const dev = d.deviceRows.get(s.device_id);
-  if (movedAway(s, d.peers, d.latestReq.get(`${s.device_id}|${s.session_id}`))) return null;
-  if (switchable(s, dev, d.now, d.idleHours)) {
-    // In a <summary>, preventDefault keeps the click from opening or closing the details.
-    return h('button', { type: 'button', class: 'switch-btn', onclick: (e) => {
-      e.preventDefault();
-      openSwitchPicker([s.id], reload);
-    } }, 'Switch');
-  }
-  if (!switchCapable(dev)) {
-    return h('button', { type: 'button', class: 'switch-btn', disabled: true, title: UPDATE_REPORTER,
-      'aria-label': `Switch: ${UPDATE_REPORTER}` }, 'Switch');
-  }
-  return null;
-}
-
-function sessionItem(s, d, reload) {
+function sessionItem(s) {
   const dur = fmtDuration(s.started_at, s.ended_at ?? s.last_seen_at);
   const fields = [
     ['Device', s.device], ['User', s.win_user], ['Directory', s.cwd], ['Branch', s.branch],
@@ -200,7 +195,6 @@ function sessionItem(s, d, reload) {
   return h('details', null,
     h('summary', null,
       h('strong', null, s.title || '(untitled)'),
-      switchButton(s, d, reload),
       h('small', null, `${s.device} · ${fmtDate(s.started_at)} · ${dur} · $${Number(s.cost_usd).toFixed(2)}`)),
     h('dl', null, fields.flatMap(([k, v]) => [h('dt', null, k), h('dd', null, v || '-')])));
 }

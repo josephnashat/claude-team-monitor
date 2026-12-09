@@ -226,3 +226,26 @@ td .sw-inline:first-child { margin-left: 0; }
 .sw-option input[disabled] + span { cursor: not-allowed; }
 .sw-actions .actions { margin-top: .6rem; }
 button.primary { background: var(--accent); color: var(--bg); border-color: var(--accent); font-weight: 600; }
+
+/* Session table and prompts */
+.more .caret { display: inline-block; transition: transform .15s; }
+.more[aria-expanded=true] .caret { transform: rotate(180deg); }
+.sess-table .actions { margin-top: .5rem; }
+.sess-table .actions .switch-btn { margin: 0; }
+table.sublist th.pick, table.sublist td.pick { width: 1%; white-space: nowrap; }
+td.pick label { display: flex; gap: .4rem; align-items: flex-start; }
+td.pick input { margin-top: .2rem; }
+td.pick small { white-space: normal; max-width: 12rem; }
+tr.blocked td.pick label { cursor: not-allowed; }
+td.prompt { min-width: 12rem; max-width: 28rem; }
+.pr-line { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .3rem; }
+.pr-box { margin-top: .25rem; }
+.pr-box summary { cursor: pointer; color: var(--accent); font-size: .8rem; }
+.pr-label { font-size: .72rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin-top: .4rem; }
+.pr-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 20rem; overflow: auto;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: .35rem .5rem; }
+.pr-input { width: 100%; resize: vertical; }
+@media (max-width: 800px) {
+  td.prompt { max-width: none; }
+  td.pick small { max-width: none; }
+}
