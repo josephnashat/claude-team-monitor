@@ -464,6 +464,29 @@ Describe 'switch task' {
         Test-Path $e.Home | Should -BeFalse
         Test-Path (Join-Path $acct 'marker.txt') | Should -BeTrue
     }
+    It 'uninstalling one of two normal folders keeps the account folder entries' {
+        $a = New-Env
+        $b = [pscustomobject]@{ Home = $a.Home; Cfg = (Join-Path (Split-Path $a.Cfg) 'claude-b'); Settings = $null }
+        New-Item -ItemType Directory $b.Cfg | Out-Null
+        $prof = New-Profile
+        foreach ($x in $a, $b) {
+            (Invoke-Installer 'install.ps1' $x.Home @('-SupabaseUrl', 'http://127.0.0.1:9', '-AnonKey', 'anon', '-DeviceToken', 'cam_tok', '-ConfigDir', ('"' + $x.Cfg + '"'), '-Silent', '-SkipTestCall') -Env @{ USERPROFILE = $prof }).Code | Should -Be 0
+        }
+        $acct = Join-Path (Join-Path $prof '.claude-accounts') 'aiagent7'
+        $cfgFile = Join-Path $a.Home 'config.json'
+        $c = Read-Json $cfgFile
+        $c.config_dirs | Add-Member -NotePropertyName 'k' -NotePropertyValue ([pscustomobject]@{ config_dir = $acct }) -Force
+        [IO.File]::WriteAllText($cfgFile, ($c | ConvertTo-Json -Depth 10))
+        (Invoke-Installer 'uninstall.ps1' $a.Home @('-ConfigDir', ('"' + $a.Cfg + '"')) -Env @{ USERPROFILE = $prof }).Code | Should -Be 0
+        $left = @((Read-Json $cfgFile).config_dirs.PSObject.Properties | ForEach-Object { $_.Value.config_dir })
+        $left | Should -Contain $acct
+        $left | Should -Contain $b.Cfg
+        $left.Count | Should -Be 2
+        (Read-Json $cfgFile).config_dir | Should -Be $b.Cfg
+        (Invoke-Installer 'uninstall.ps1' $a.Home @('-ConfigDir', ('"' + $b.Cfg + '"')) -Env @{ USERPROFILE = $prof }).Code | Should -Be 0
+        Test-Path $a.Home | Should -BeFalse
+        Task-Log $a | Should -Contain 'unregister'
+    }
     It 'uninstalling one of two normal folders keeps the task' {
         $a = New-Env
         $b = [pscustomobject]@{ Home = $a.Home; Cfg = (Join-Path (Split-Path $a.Cfg) 'claude-b'); Settings = $null }
