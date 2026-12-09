@@ -154,10 +154,15 @@ try {
     if ($previous) { Write-Host "Your existing status line is kept and chained: $previous" }
 
     # 5. The per-user task that runs the switch runner every minute (replaces an existing one).
+    # A failure here does not abort the install: the reporter works without it, only switching does not.
     if (-not $SkipSwitchTask) {
-        Register-SwitchTask (Join-Path $reporterHome 'switch-launch.vbs')
-        if (Test-SwitchTaskLogMode) { Write-Host 'Scheduled task skipped (test log mode).' }
-        else { Write-Host 'Registered and started the scheduled task "ClaudeMonitor switch".' }
+        try {
+            Register-SwitchTask (Join-Path $reporterHome 'switch-launch.vbs')
+            if (Test-SwitchTaskLogMode) { Write-Host 'Scheduled task skipped (test log mode).' }
+            else { Write-Host 'Registered and started the scheduled task "ClaudeMonitor switch".' }
+        } catch {
+            Write-Host "Warning: could not create the switch task (switching will not work on this PC): $($_.Exception.Message)"
+        }
     }
 
     # 6. Test call (synchronous, same payload + send path as the hooks).
