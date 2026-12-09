@@ -2,7 +2,7 @@ begin;
 create extension if not exists pgtap;
 \ir support/helpers.inc
 
-select plan(30);
+select plan(37);
 
 select tests.make_admin() as admin_id \gset
 select tests.make_account('Main 1', 'main1@example.test', 'main') as m1 \gset
@@ -139,6 +139,37 @@ select is(overview_insights() -> 'tokens_daily' -> 13 ->> 'day', to_char(now() a
   'insights_tz: last day is today in the configured zone');
 select is(((overview_insights() -> 'tokens_daily' -> 13) ->> 'main')::bigint, 30::bigint,
   'insights_tz: today main tokens bucketed by local day');
+
+-- ---------------------------------------------------------------------------
+-- record_activity() must never break report(): huge totals are clamped and saturate
+reset role;
+delete from activity;
+update settings set summary_tz = 'UTC' where id = 1;
+select tests.as_user(:'admin_id', 'aal2');
+select create_device('pc-big') as tok \gset
+select tests.as_anon();
+select is(report(:'tok', jsonb_build_object('v', '1.0.0', 'event', 'prompt',
+    'account', jsonb_build_object('email', 'main2@example.test'),
+    'session', jsonb_build_object('id', 'big1', 'project', 'huge'),
+    'usage', jsonb_build_object('input_tokens', 9000000000000000000, 'output_tokens', 9000000000000000000, 'cost_usd', 99999999))),
+  'ok', 'activity_huge_tokens: report() with 9e18 input and output tokens returns ok');
+reset role;
+select is((select tokens from activity where account_id = :'m2' and project = 'huge'), 100000000000::bigint,
+  'activity_huge_tokens: token delta clamped to 1e11');
+select is((select cost_usd from activity where account_id = :'m2' and project = 'huge'), 100000::numeric,
+  'activity_huge_tokens: cost delta clamped to 100000');
+select tests.as_user(:'admin_id', 'aal2');
+select lives_ok($q$select overview_insights()$q$, 'activity_huge_tokens: overview_insights() still succeeds');
+reset role;
+
+-- bucket additions saturate instead of overflowing bigint / numeric(12,4)
+update activity set tokens = 9223372036854000000, cost_usd = 99999999.9999 where account_id = :'m2' and project = 'huge';
+select lives_ok($q$update sessions set input_tokens = 9100000000000000000, cost_usd = 99999999.9999 where session_id = 'big1'$q$,
+  'activity_saturates: session update on a full bucket does not fail');
+select ok((select tokens = 9223372036854775807 and cost_usd = 99999999.9999 from activity where account_id = :'m2' and project = 'huge'),
+  'activity_saturates: bucket stays at its ceiling');
+select tests.as_user(:'admin_id', 'aal2');
+select lives_ok($q$select overview_insights()$q$, 'activity_saturates: overview_insights() succeeds with a full bucket');
 
 select * from finish();
 rollback;
