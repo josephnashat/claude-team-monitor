@@ -294,6 +294,86 @@ begin
   end loop;
 end $$;
 
+-- As before, but an open prompt (pending, picked_up or started) on the session never locks it: the
+-- switch replaces it (the prompt is cancelled). Open switches past pending still refuse.
+create or replace function public.request_switch(p_sessions bigint[], p_account uuid, p_mode text) returns bigint[]
+language plpgsql security definer set search_path = public as $$
+declare
+  dev devices;
+  s sessions;
+  v_idle numeric;
+  v_id bigint;
+  v_ids bigint[] := '{}';
+begin
+  if not is_admin() then raise exception 'forbidden' using errcode = '42501'; end if;
+  if p_mode is null or p_mode not in ('auto', 'developer') then
+    raise exception 'bad mode' using errcode = '22023';
+  end if;
+
+  if (select count(*) from sessions where id = any(p_sessions)) = 0 then
+    raise exception 'session not found' using errcode = '22023';
+  end if;
+  if (select count(distinct device_id) from sessions where id = any(p_sessions)) <> 1
+     or exists (select 1 from sessions where id = any(p_sessions) and device_id is null) then
+    raise exception 'sessions on different devices' using errcode = '22023';
+  end if;
+  select d.* into dev from devices d where d.id = (select device_id from sessions where id = any(p_sessions) limit 1);
+  if dev.revoked_at is not null or not version_at_least(dev.reporter_version, '1.1.0') then
+    raise exception 'device not switch-capable' using errcode = '22023';
+  end if;
+
+  -- Serialize requests for the same target, then check availability with the lock held, so two
+  -- devices can never both reserve one account.
+  perform 1 from accounts where id = p_account for update;
+  if not found
+     or switch_unavailable_reason(p_account, dev.id) is not null
+     or exists (select 1 from sessions where id = any(p_sessions) and account_id = p_account) then
+    raise exception 'account not available' using errcode = '22023';
+  end if;
+
+  v_idle := coalesce((select idle_alert_hours from settings where id = 1), 3);
+  for s in select * from sessions where id = any(p_sessions) order by id loop
+    -- Working with no last_working_at counts as fresh (as in the panel).
+    if s.state = 'ended'
+       or (s.state = 'working' and (s.last_working_at is null
+                                    or s.last_working_at > now() - make_interval(secs => 2 * v_idle * 3600))) then
+      raise exception 'session not switchable' using errcode = '22023';
+    end if;
+    -- Sessions are unique per (session_id, account_id): after a switch the old row stays. Only the
+    -- row the session reports under now can be switched.
+    if exists (select 1 from sessions o
+                where o.device_id = s.device_id and o.session_id = s.session_id
+                  and o.account_id is distinct from s.account_id and o.last_seen_at > s.last_seen_at) then
+      raise exception 'session moved to another account' using errcode = '22023';
+    end if;
+    if exists (select 1 from switch_requests r
+                where r.device_id = dev.id and r.session_id = s.session_id and r.kind = 'switch'
+                  and r.status in ('picked_up', 'started', 'needs_sign_in')) then
+      raise exception 'switch already in progress' using errcode = '22023';
+    end if;
+
+    update switch_requests set status = 'cancelled', updated_at = now()
+     where device_id = dev.id and session_id = s.session_id
+       and (status = 'pending' or (kind = 'prompt' and status in ('picked_up', 'started')));
+
+    insert into switch_requests (device_id, session_row, session_id, from_account, to_account, mode, created_by)
+    values (dev.id, s.id, s.session_id, s.account_id, p_account, p_mode, auth.uid())
+    returning id into v_id;
+    v_ids := v_ids || v_id;
+  end loop;
+  return v_ids;
+end $$;
+
+-- Switches: pending only. Prompts: pending, picked_up or started (a late answer then gets not_found).
+create or replace function public.cancel_switch(p_id bigint) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not is_admin() then raise exception 'forbidden' using errcode = '42501'; end if;
+  update switch_requests set status = 'cancelled', updated_at = now()
+   where id = p_id
+     and (status = 'pending' or (kind = 'prompt' and status in ('picked_up', 'started')));
+end $$;
+
 -- Prompt and answer text are kept 7 days; the rows stay.
 create or replace function public.purge_prompt_text(p_now timestamptz default now()) returns void
 language sql security definer set search_path = public as $$

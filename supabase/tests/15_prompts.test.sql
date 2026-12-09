@@ -2,7 +2,7 @@ begin;
 create extension if not exists pgtap;
 \ir support/helpers.inc
 
-select plan(74);
+select plan(82);
 
 select tests.make_admin() as admin_id \gset
 select tests.make_account('Main S', 'src@example.test', 'main') as acc_s \gset
@@ -284,6 +284,65 @@ select is((select coalesce(prompt, '-') || ':' || coalesce(answer, '-') from swi
   'purge: p_now moves the cutoff');
 select is((select count(*)::int from cron.job where jobname = 'prompt-purge' and command = 'select purge_prompt_text()'
             and schedule = '0 * * * *'), 1, 'purge_cron_job_exists: hourly');
+
+-- ---------------------------------------------------------------------------
+-- An open prompt never locks the session against a switch; cancel_switch cancels open prompts.
+insert into sessions (session_id, account_id, device_id, state)
+  values ('sess-r1', :'acc_s', :'dev1', 'idle') returning id as r1 \gset
+insert into sessions (session_id, account_id, device_id, state)
+  values ('sess-r2', :'acc_s', :'dev1', 'idle') returning id as r2 \gset
+insert into sessions (session_id, account_id, device_id, state)
+  values ('sess-r3', :'acc_s', :'dev1', 'idle') returning id as r3 \gset
+insert into sessions (session_id, account_id, device_id, state)
+  values ('sess-r4', :'acc_s', :'dev1', 'idle') returning id as r4 \gset
+insert into switch_requests (device_id, session_row, session_id, from_account, to_account, kind, prompt, status)
+  values (:'dev1', :r1, 'sess-r1', :'acc_s', :'acc_s', 'prompt', 'p', 'pending') returning id as rq1 \gset
+insert into switch_requests (device_id, session_row, session_id, from_account, to_account, kind, prompt, status, picked_up_at)
+  values (:'dev1', :r2, 'sess-r2', :'acc_s', :'acc_s', 'prompt', 'p', 'picked_up', now()) returning id as rq2 \gset
+insert into switch_requests (device_id, session_row, session_id, from_account, to_account, kind, prompt, status, picked_up_at)
+  values (:'dev1', :r3, 'sess-r3', :'acc_s', :'acc_s', 'prompt', 'p', 'started', now()) returning id as rq3 \gset
+insert into switch_requests (device_id, session_row, session_id, from_account, to_account, mode, status, picked_up_at)
+  values (:'dev1', :r4, 'sess-r4', :'acc_s', :'acc_a', 'auto', 'started', now()) returning id as rq4 \gset
+
+select tests.as_user(:'admin_id', 'aal2');
+select is(cardinality(request_switch(array[:r1, :r2, :r3]::bigint[], :'acc_a', 'auto')), 3,
+  'switch_replaces_prompt: pending, picked_up and started prompts do not refuse a switch');
+select throws_ok(format('select request_switch(array[%s]::bigint[], %L, ''auto'')', :r4, :'acc_a'), '22023',
+  'switch already in progress', 'switch_replaces_prompt: a started switch still refuses');
+reset role;
+select is((select string_agg(status, ',' order by id) from switch_requests where id in (:rq1, :rq2, :rq3)),
+  'cancelled,cancelled,cancelled', 'switch_replaces_prompt: the open prompts are cancelled');
+select is((select count(*)::int from switch_requests where session_id in ('sess-r1', 'sess-r2', 'sess-r3')
+            and kind = 'switch' and status = 'pending' and to_account = :'acc_a'), 3,
+  'switch_replaces_prompt: one pending switch per session');
+select is((select count(*)::int from alerts where key in ('prompt:' || :rq1 || ':cancelled', 'prompt:' || :rq2 || ':cancelled',
+            'prompt:' || :rq3 || ':cancelled')), 0, 'switch_replaces_prompt: no alert for the cancelled prompts');
+select tests.as_anon();
+select is(prompt_answer(:'tok1', :rq3, 'late'), 'not_found', 'switch_replaces_prompt: late answer for the cancelled prompt');
+reset role;
+
+insert into switch_requests (device_id, session_id, from_account, to_account, kind, prompt, status)
+  values (:'dev1', 'cx-1', :'acc_s', :'acc_s', 'prompt', 'p', 'pending') returning id as cx1 \gset
+insert into switch_requests (device_id, session_id, from_account, to_account, kind, prompt, status, picked_up_at)
+  values (:'dev1', 'cx-2', :'acc_s', :'acc_s', 'prompt', 'p', 'picked_up', now()) returning id as cx2 \gset
+insert into switch_requests (device_id, session_id, from_account, to_account, kind, prompt, status, picked_up_at)
+  values (:'dev1', 'cx-3', :'acc_s', :'acc_s', 'prompt', 'p', 'started', now()) returning id as cx3 \gset
+insert into switch_requests (device_id, session_id, from_account, to_account, kind, prompt, answer, status)
+  values (:'dev1', 'cx-4', :'acc_s', :'acc_s', 'prompt', 'p', 'a', 'answered') returning id as cx4 \gset
+insert into switch_requests (device_id, session_id, from_account, to_account, mode, status, picked_up_at)
+  values (:'dev1', 'cx-5', :'acc_s', :'acc_a', 'auto', 'picked_up', now()) returning id as cx5 \gset
+insert into switch_requests (device_id, session_id, from_account, to_account, mode, status, picked_up_at)
+  values (:'dev1', 'cx-6', :'acc_s', :'acc_a', 'auto', 'started', now()) returning id as cx6 \gset
+select tests.as_user(:'admin_id', 'aal2');
+select cancel_switch(id) from switch_requests where id in (:cx1, :cx2, :cx3, :cx4, :cx5, :cx6);
+reset role;
+select is((select string_agg(session_id || ':' || status, '|' order by id) from switch_requests
+            where id in (:cx1, :cx2, :cx3, :cx4, :cx5, :cx6)),
+  'cx-1:cancelled|cx-2:cancelled|cx-3:cancelled|cx-4:answered|cx-5:picked_up|cx-6:started',
+  'cancel_prompt: pending, picked_up and started prompts cancelled; answered prompt and non-pending switches kept');
+select tests.as_anon();
+select is(prompt_answer(:'tok1', :cx3, 'late'), 'not_found', 'cancel_prompt: late answer for a cancelled prompt');
+reset role;
 
 select * from finish();
 rollback;
