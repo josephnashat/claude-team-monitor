@@ -1,7 +1,7 @@
 process.env.TZ = 'UTC';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems } from '../js/logic.js';
+import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult } from '../js/logic.js';
 
 const now = new Date('2026-12-08T12:00:00Z');
 const minAgo = (m) => new Date(now.getTime() - m * 60000).toISOString();
@@ -225,4 +225,21 @@ test('notificationItems: joins names, falls back for unknown ids and null fields
   assert.equal(out[1].text, '');
   assert.equal(out[1].condition, 'tests pass');
   assert.deepEqual(notificationItems(null, [], []), []);
+});
+
+test('optionalResult: a slow optional query times out on its own as { data: null, error }', async () => {
+  const never = new Promise(() => {});
+  const r = await optionalResult(never, 20);
+  assert.equal(r.data, null);
+  assert.match(r.error.message, /timed out/);
+});
+
+test('optionalResult: a rejected query becomes { data: null, error }, a result passes through', async () => {
+  const r = await optionalResult(Promise.reject(new Error('boom')), 1000);
+  assert.equal(r.data, null);
+  assert.equal(r.error.message, 'boom');
+  const ok = { data: [1], error: null };
+  assert.deepEqual(await optionalResult(Promise.resolve(ok), 1000), ok);
+  // Supabase query builders are thenables, not promises.
+  assert.deepEqual(await optionalResult({ then: (res) => res(ok) }, 1000), ok);
 });

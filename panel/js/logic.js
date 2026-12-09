@@ -215,3 +215,15 @@ export function notificationItems(list, devices, accounts) {
     condition: n.condition || '',
   }));
 }
+
+// An optional query (insights, dismissals, notifications): never rejects and settles within ms,
+// as { data: null, error } on failure or timeout, so it cannot hold up or fail the whole page.
+// Accepts Supabase query builders (thenables) as well as promises.
+export function optionalResult(query, ms) {
+  let t;
+  const timeout = new Promise((resolve) => {
+    t = setTimeout(() => resolve({ data: null, error: new Error(`request timed out after ${ms / 1000} s`) }), ms);
+  });
+  const settled = Promise.resolve(query).then((r) => r, (error) => ({ data: null, error }));
+  return Promise.race([settled, timeout]).finally(() => clearTimeout(t));
+}

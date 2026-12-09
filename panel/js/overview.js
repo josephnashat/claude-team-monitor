@@ -1,6 +1,6 @@
 import { db } from './db.js';
 import { h } from './dom.js';
-import { liveState, limitView, forecast, ago, semverLt, visibleWarnings } from './logic.js';
+import { liveState, limitView, forecast, ago, semverLt, visibleWarnings, optionalResult } from './logic.js';
 import { renderInsights } from './insights.js';
 import { renderNotifications } from './notifications.js';
 import { dismissControl } from './dismiss.js';
@@ -11,6 +11,8 @@ const ETA_ALERT_HOURS = 12;
 const ACCOUNT_STATE = { free: 'free', in_use: 'in use', possibly_free: 'possibly free' };
 
 const LOAD_TIMEOUT_MS = 10000;
+// Optional parts settle sooner than the page timeout, so they can never time the page out.
+const OPTIONAL_TIMEOUT_MS = 8000;
 
 let cleanup = null;
 // Account ids whose "+N more sessions" list is open; survives refreshes.
@@ -34,7 +36,7 @@ async function load() {
   const since = new Date(now - LIVE_WINDOW_MS).toISOString();
   const notesSince = new Date(now - 7 * 86400000).toISOString();
   const samplesSince = new Date(now - SAMPLE_WINDOW_MS).toISOString();
-  const [accounts, status, sessions, devices, samples, settings, next, insights, dismissals, notes] = await withTimeout(Promise.all([
+  const required = withTimeout(Promise.all([
     db.from('accounts').select('*').order('label'),
     db.from('account_status').select('*'),
     db.from('sessions').select('*').neq('state', 'ended').gte('last_seen_at', since),
@@ -42,18 +44,22 @@ async function load() {
     db.from('limit_samples').select('account_id, at, five_hour_pct, seven_day_pct').gte('at', samplesSince),
     db.from('settings').select('*').eq('id', 1).maybeSingle(),
     db.rpc('next_backup'),
+  ]), LOAD_TIMEOUT_MS);
+  const optional = Promise.all([
     db.rpc('overview_insights'),
     db.from('warning_dismissals').select('*'),
     db.from('notifications').select('*').is('dismissed_at', null).gte('created_at', notesSince)
       .order('created_at', { ascending: false }).limit(20),
-  ]), LOAD_TIMEOUT_MS);
+  ].map((q) => optionalResult(q, OPTIONAL_TIMEOUT_MS)));
+  const [[accounts, status, sessions, devices, samples, settings, next], [insights, dismissals, notes]] =
+    await Promise.all([required, optional]);
   for (const r of [accounts, status, sessions, devices, samples, settings, next]) if (r.error) throw r.error;
   return {
     now: new Date(now),
     accounts: accounts.data, status: status.data, sessions: sessions.data,
     devices: devices.data, samples: samples.data, settings: settings.data,
     next: next.data?.[0] || null,
-    // Insights and dismissals are optional: their failure must not hide the tables.
+    // Insights, dismissals and notifications are optional: their failure or slowness must not hide the tables.
     insights: insights.error ? null : insights.data || null,
     dismissals: dismissals.error ? [] : dismissals.data || [],
     notifications: notes.error ? [] : notes.data || [],
