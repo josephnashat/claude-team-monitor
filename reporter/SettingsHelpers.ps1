@@ -52,3 +52,44 @@ function Set-Member {
     if ($null -ne $Obj.PSObject.Properties[$Name]) { $Obj.$Name = $Value }
     else { Add-Member -InputObject $Obj -NotePropertyName $Name -NotePropertyValue $Value }
 }
+
+$script:SwitchTaskName = 'ClaudeMonitor switch'
+
+function Register-SwitchTask {
+    # Per-user Scheduled Task: at logon, then every minute, runs switch-launch.vbs hidden. Interactive
+    # logon type, so the new Claude Code window opens on the user's desktop. Replaces an existing task.
+    # CLAUDE_MONITOR_SWITCH_TASK_LOG (tests) logs the call instead of touching Task Scheduler.
+    param([Parameter(Mandatory)][string]$VbsPath)
+    if ($env:CLAUDE_MONITOR_SWITCH_TASK_LOG) {
+        Add-Content -LiteralPath $env:CLAUDE_MONITOR_SWITCH_TASK_LOG -Value ('register ' + $VbsPath)
+        return
+    }
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ('"' + $VbsPath + '"')
+    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $me
+    $repeat = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1)
+    $trigger.Repetition = $repeat.Repetition
+    $principal = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
+    Register-ScheduledTask -TaskName $script:SwitchTaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+}
+
+function Unregister-SwitchTask {
+    if ($env:CLAUDE_MONITOR_SWITCH_TASK_LOG) {
+        Add-Content -LiteralPath $env:CLAUDE_MONITOR_SWITCH_TASK_LOG -Value 'unregister'
+        return
+    }
+    if (Get-ScheduledTask -TaskName $script:SwitchTaskName -ErrorAction SilentlyContinue) {
+        Unregister-ScheduledTask -TaskName $script:SwitchTaskName -Confirm:$false
+    }
+}
+
+function Test-AccountFolder {
+    # True for a folder under %USERPROFILE%\.claude-accounts (created by the switch runner).
+    param([string]$Dir)
+    $key = Get-ConfigDirKey $Dir
+    if (-not $key) { return $false }
+    $root = (Get-ConfigDirKey (Join-Path $env:USERPROFILE '.claude-accounts')) + '\'
+    return $key.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)
+}

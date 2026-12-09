@@ -63,6 +63,11 @@ try {
 
     # Still installed into another config folder: keep the home, forget only this folder.
     if ($null -ne $cfg -and $dirs.Contains($key)) { $dirs.Remove($key) }
+    # Folders the switch runner created under .claude-accounts are the reporter's own entries: forget
+    # them (the folders themselves belong to the user and stay).
+    if ($null -ne $cfg) {
+        foreach ($k in @($dirs.Keys)) { if (Test-AccountFolder $dirs[$k].config_dir) { $dirs.Remove($k) } }
+    }
     if ($null -ne $cfg -and $dirs.Count -gt 0) {
         $remaining = @($dirs.Values)
         $config = [ordered]@{
@@ -77,6 +82,9 @@ try {
         Write-Host "Reporter is still installed for $(@($remaining | ForEach-Object { $_.config_dir }) -join ', '); kept $reporterHome."
         exit 0
     }
+
+    Unregister-SwitchTask
+    Write-Host 'Removed the scheduled task "ClaudeMonitor switch".'
 
     # Only delete a directory that really is a reporter home.
     if ((Test-Path -LiteralPath $cfgFile) -or (Test-Path -LiteralPath (Join-Path $reporterHome 'ClaudeMonitor.psm1'))) {
