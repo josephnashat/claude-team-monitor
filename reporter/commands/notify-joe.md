@@ -12,11 +12,15 @@ $ARGUMENTS
 ## 1. Split the arguments
 
 - If the text above (trimmed) starts with `when ` (any letter case) and contains a `:`, the part
-  between `when ` and the first `:` is the **condition** and everything after that first `:` is
-  the **message** (trim the spaces around both).
+  between `when ` and the `:` that ends the condition is the **condition** and everything after
+  that `:` is the **message** (trim the spaces around both). Usually this is the first `:`; if the
+  condition itself contains a `:` (for example `when it is 17:30: time to go`), use judgement to
+  pick the colon that really ends the condition.
 - Otherwise the whole text is the **message** and there is no condition.
 - If the message is empty, do not send anything: tell the developer how to use the command:
   `/notify-joe <message>` or `/notify-joe when <condition>: <message>`.
+- The message can be at most 500 characters and the condition at most 200. If either is longer,
+  do not send and do not shorten it yourself: tell the developer the limit.
 
 ## 2. Decide when to send
 
@@ -37,7 +41,7 @@ $ARGUMENTS
 The message and the condition are sent **exactly as the developer wrote them**: never rephrase,
 translate, summarize or add to them, and never add code, prompts, file contents, command output,
 paths, credentials or other secrets. Run one of these commands (leave out `-Condition` when there
-is no condition):
+is no condition). If both the Bash tool and the PowerShell tool are available, use the Bash form:
 
 - **Bash tool** (Git Bash):
 
@@ -59,7 +63,7 @@ is no condition):
   escaping. Do not call `powershell -File` from the PowerShell tool: Windows PowerShell drops
   double quotes from the values.
 
-Do not add line breaks to the values. The script waits for the server and prints one
-line: `Notification sent.` or `Notification not sent: <reason>`. Show that line to the developer.
+Keep the developer's own line breaks inside the quotes as they are, and do not add any. The
+script waits for the server and prints one line: `Notification sent.` or `Notification not sent: <reason>`. Show that line to the developer.
 If the reason is `rate_limited`, Joe has already received 20 notifications from this computer in
 the last hour; do not retry. Do not retry other failures more than once.
