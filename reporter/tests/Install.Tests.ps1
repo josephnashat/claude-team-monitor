@@ -476,7 +476,7 @@ Describe 'Register-SwitchTask' {
         Should -Invoke Register-ScheduledTask -Times 1 -Exactly -ParameterFilter {
             $TaskName -eq 'ClaudeMonitor switch' -and $Force -and
             $Action.Execute -eq 'wscript.exe' -and $Action.Arguments -eq '"C:\h\switch-launch.vbs"' -and
-            $Trigger.Repetition.Interval -eq 'PT1M' -and [string]::IsNullOrEmpty($Trigger.Repetition.Duration) -and
+            @($Trigger).Count -eq 2 -and @($Trigger | Where-Object { $_.Repetition.Interval -eq 'PT1M' -and [string]::IsNullOrEmpty($_.Repetition.Duration) }).Count -eq 2 -and
             $Principal.LogonType -eq 'Interactive' -and
             $Settings.MultipleInstances -eq 'IgnoreNew' -and $Settings.DisallowStartIfOnBatteries -eq $false -and
             $Settings.StopIfGoingOnBatteries -eq $false -and $Settings.ExecutionTimeLimit -eq 'PT10M'

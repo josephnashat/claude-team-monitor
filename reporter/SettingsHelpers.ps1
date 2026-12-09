@@ -66,10 +66,14 @@ function Register-SwitchTask {
     }
     $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
     $action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ('"' + $VbsPath + '"')
-    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $me
-    $repeat = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1)
-    $trigger.Repetition = $repeat.Repetition
-    $trigger.Repetition.Duration = ''   # empty = repeat indefinitely
+    # Two triggers, both repeating every minute indefinitely (empty Duration): at logon for future
+    # logons, and a one-time one 30 s from now that arms the repetition right away (Start-ScheduledTask
+    # alone runs the action once but does not arm a trigger's repetition).
+    $logon = New-ScheduledTaskTrigger -AtLogOn -User $me
+    $now = New-ScheduledTaskTrigger -Once -At (Get-Date).AddSeconds(30) -RepetitionInterval (New-TimeSpan -Minutes 1)
+    $logon.Repetition = $now.Repetition
+    foreach ($t in $logon, $now) { $t.Repetition.Duration = '' }
+    $trigger = @($logon, $now)
     $principal = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
