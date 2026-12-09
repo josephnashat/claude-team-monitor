@@ -265,6 +265,17 @@ Describe 'Sync-AccountFolder' {
         $e.previous_statusline_object.command | Should -Be 'old-sl'
         $cfg.config_dirs.(Key $script:normal).previous_statusline | Should -Be 'old-sl'
     }
+    It 'never changes a target outside .claude-accounts (the developer''s normal folder)' {
+        $src = Join-Path (Get-AccountsRoot) 'aiagent3'
+        Write-Utf8 (Join-Path $src 'settings.json') '{"theme":"light"}'
+        Write-Utf8 (Join-Path $src '.claude.json') '{"projects":{"C:/work/app":{"hasTrustDialogAccepted":true}}}'
+        Write-ReporterConfig ([ordered]@{ (Key $script:normal) = @{ config_dir = $script:normal } })
+        $before = Get-Content -Raw (Join-Path $env:CLAUDE_MONITOR_HOME 'config.json')
+        Sync-AccountFolder -Source $src -Target $script:normal -Cwd 'C:\work\app'
+        Get-Content -Raw (Join-Path $script:normal 'settings.json') | Should -Be '{"statusLine":{"command":"x"}}'
+        Test-Path (Join-Path $script:up '.claude.json') | Should -BeFalse
+        Get-Content -Raw (Join-Path $env:CLAUDE_MONITOR_HOME 'config.json') | Should -Be $before
+    }
     It 'does nothing when Source and Target are the same folder' {
         Write-ReporterConfig ([ordered]@{ (Key $script:target) = @{ config_dir = $script:target; previous_statusline = 'keep' } })
         Write-Utf8 (Join-Path $script:target '.claude.json') '{"projects":{"C:/work/app":{"hasTrustDialogAccepted":true}}}'

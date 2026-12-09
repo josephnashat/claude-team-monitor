@@ -233,6 +233,62 @@ Describe 'Invoke-Switch' {
         Invoke-Switch -Request (New-Request) -Call { param($Rpc, $Body) $script:n++; 'not_found' } -Launch $f.Launch -Notify $f.Notify -Sleep $f.Sleep -Stop $f.Stop -Run (New-FakeRun @{}) -Now $script:now
         $script:n | Should -Be 1
     }
+    It 'switching back to the normal folder never changes it: transcript copied only' {
+        # The session runs in account folder aiagent3; the target account is signed in to the normal folder.
+        $a3 = Join-Path $script:up '.claude-accounts\aiagent3'
+        Remove-Item -LiteralPath (Join-Path $script:normal 'projects') -Recurse -Force
+        $t3 = Join-Path $a3 "projects\D--proj\$($script:sid).jsonl"
+        Write-Utf8 $t3 ('{"type":"user","cwd":' + ($script:cwd | ConvertTo-Json) + '}')
+        Write-Utf8 (Join-Path $a3 'settings.json') '{"theme":"light"}'
+        Write-Utf8 (Join-Path $a3 'CLAUDE.md') '# account copy'
+        $trustKey = $script:cwd.Replace('\', '/')
+        Write-Utf8 (Join-Path $a3 '.claude.json') ('{"projects":{' + ($trustKey | ConvertTo-Json) + ':{"hasTrustDialogAccepted":true}}}')
+        Write-Utf8 (Join-Path $script:normal 'CLAUDE.md') '# mine'
+        Write-Utf8 (Join-Path $script:up '.claude.json') '{"oauthAccount":{"emailAddress":"aiagent7@example.com"},"projects":{}}'
+        $watch = @((Join-Path $script:normal 'settings.json'), (Join-Path $script:normal 'CLAUDE.md'), (Join-Path $script:up '.claude.json'), (Join-Path $env:CLAUDE_MONITOR_HOME 'config.json'))
+        $before = @($watch | ForEach-Object { [IO.File]::ReadAllText($_) })
+        Invoke-TestSwitch (New-Request) @{ (Key $script:normal) = $script:target }
+        (Get-Result).body.p_status | Should -Be 'started'
+        @($watch | ForEach-Object { [IO.File]::ReadAllText($_) }) | Should -Be $before
+        Test-Path -LiteralPath (Join-Path $script:normal 'commands') | Should -BeFalse
+        Get-Content -Raw -LiteralPath (Join-Path $script:normal "projects\D--proj\$($script:sid).jsonl") | Should -Be (Get-Content -Raw -LiteralPath $t3)
+    }
+    It 'syncs an account folder from the normal folder even when the transcript lives in another account folder' {
+        $a3 = Join-Path $script:up '.claude-accounts\aiagent3'
+        Remove-Item -LiteralPath (Join-Path $script:normal 'projects') -Recurse -Force
+        $t3 = Join-Path $a3 "projects\D--proj\$($script:sid).jsonl"
+        Write-Utf8 $t3 ('{"type":"user","cwd":' + ($script:cwd | ConvertTo-Json) + '}')
+        Write-Utf8 (Join-Path $a3 'settings.json') '{"theme":"light"}'
+        Write-Utf8 (Join-Path $a3 'CLAUDE.md') '# account copy'
+        $trustKey = $script:cwd.Replace('\', '/')
+        Write-Utf8 (Join-Path $a3 '.claude.json') '{"projects":{}}'
+        Write-Utf8 (Join-Path $script:normal 'CLAUDE.md') '# mine'
+        Write-Utf8 (Join-Path $script:up '.claude.json') ('{"projects":{' + ($trustKey | ConvertTo-Json) + ':{"hasTrustDialogAccepted":true}}}')
+        Invoke-TestSwitch (New-Request) @{}
+        (Get-Result).body.p_status | Should -Be 'needs_sign_in'
+        Get-Content -Raw -LiteralPath (Join-Path $script:acctDir 'settings.json') | Should -Be '{"theme":"dark"}'
+        Get-Content -Raw -LiteralPath (Join-Path $script:acctDir 'CLAUDE.md') | Should -Be '# mine'
+        (Get-Content -Raw -LiteralPath (Join-Path $script:acctDir '.claude.json') | ConvertFrom-Json).projects.$trustKey.hasTrustDialogAccepted | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $script:acctDir "projects\D--proj\$($script:sid).jsonl") | Should -BeTrue
+    }
+    It 'syncs from the normal folder the transcript came from when several are installed' {
+        $other = Join-Path $script:up 'claude-work'
+        Write-Utf8 (Join-Path $other 'settings.json') '{"theme":"work"}'
+        Write-Utf8 (Join-Path $env:CLAUDE_MONITOR_HOME 'config.json') (@{ supabase_url = 'http://127.0.0.1:9'; anon_key = 'anon'; device_token = 'tok'; config_dir = $other; config_dirs = [ordered]@{ (Key $script:normal) = @{ config_dir = $script:normal }; (Key $other) = @{ config_dir = $other } } } | ConvertTo-Json -Depth 5)
+        Remove-Item -LiteralPath (Join-Path $script:normal 'projects') -Recurse -Force
+        Write-Utf8 (Join-Path $other "projects\D--proj\$($script:sid).jsonl") ('{"type":"user","cwd":' + ($script:cwd | ConvertTo-Json) + '}')
+        Invoke-TestSwitch (New-Request) @{}
+        Get-Content -Raw -LiteralPath (Join-Path $script:acctDir 'settings.json') | Should -Be '{"theme":"work"}'
+    }
+    It 'syncs from the default normal folder when several are installed and the transcript is in an account folder' {
+        $other = Join-Path $script:up 'claude-work'
+        Write-Utf8 (Join-Path $other 'settings.json') '{"theme":"work"}'
+        Write-Utf8 (Join-Path $env:CLAUDE_MONITOR_HOME 'config.json') (@{ supabase_url = 'http://127.0.0.1:9'; anon_key = 'anon'; device_token = 'tok'; config_dir = $other; config_dirs = [ordered]@{ (Key $other) = @{ config_dir = $other }; (Key $script:normal) = @{ config_dir = $script:normal } } } | ConvertTo-Json -Depth 5)
+        Remove-Item -LiteralPath (Join-Path $script:normal 'projects') -Recurse -Force
+        Write-Utf8 (Join-Path $script:up ".claude-accounts\aiagent3\projects\D--proj\$($script:sid).jsonl") ('{"type":"user","cwd":' + ($script:cwd | ConvertTo-Json) + '}')
+        Invoke-TestSwitch (New-Request) @{}
+        Get-Content -Raw -LiteralPath (Join-Path $script:acctDir 'settings.json') | Should -Be '{"theme":"dark"}'
+    }
     It 'logs results only: no title, email, label or path' {
         Invoke-TestSwitch (New-Request) @{}
         $log = Get-Content -LiteralPath (Join-Path $env:CLAUDE_MONITOR_HOME 'reporter.log') -Raw

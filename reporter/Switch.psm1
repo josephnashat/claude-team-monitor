@@ -20,6 +20,33 @@ function Test-DefaultConfigDir {
     return ((Get-ConfigDirKey $Dir) -eq (Get-ConfigDirKey (Get-DefaultConfigDir)))
 }
 
+function Test-AccountFolder {
+    # True for a folder under %USERPROFILE%\.claude-accounts (the switch runner's own folders).
+    # Any other folder is the developer's normal folder: a switch never changes it.
+    param([string]$Dir)
+    $key = Get-ConfigDirKey $Dir
+    if (-not $key) { return $false }
+    $root = (Get-ConfigDirKey (Get-AccountsRoot)) + '\'
+    return $key.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)
+}
+
+function Get-NormalFolder {
+    # The developer's normal Claude config folder to copy settings and trust from: an installed
+    # config_dirs entry that is not an account folder (else the default). With several, the one the
+    # transcript came from (Prefer) if it is one of them, else the default folder, else the first.
+    param([string]$Prefer, $Config)
+    if (-not $PSBoundParameters.ContainsKey('Config')) { try { $Config = Read-ReporterConfig } catch { $Config = $null } }
+    $normals = @()
+    try { $normals = @((Get-ConfigDirEntries $Config).Values | ForEach-Object { $_.config_dir } | Where-Object { $_ -is [string] -and $_ -and -not (Test-AccountFolder $_) }) } catch { }
+    if ($normals.Count -eq 0) { return (Get-DefaultConfigDir) }
+    if ($Prefer) {
+        $pk = Get-ConfigDirKey $Prefer
+        foreach ($n in $normals) { if ((Get-ConfigDirKey $n) -eq $pk) { return [string]$n } }
+    }
+    foreach ($n in $normals) { if (Test-DefaultConfigDir $n) { return [string]$n } }
+    return [string]$normals[0]
+}
+
 function ConvertTo-SafeLabel {
     param([string]$Label)
     $s = ([string]$Label) -replace '[^A-Za-z0-9._-]', '_'
@@ -256,11 +283,13 @@ function Register-AccountFolder {
 function Sync-AccountFolder {
     # Refreshes Target from the developer's folder (Source): settings, CLAUDE.md, commands,
     # agents, skills; folder trust for Cwd only if Source trusts it; registers Target.
+    # Only account folders are ever written: the developer's normal folder is left as it is.
     param(
         [Parameter(Mandatory)][string]$Source,
         [Parameter(Mandatory)][string]$Target,
         [Parameter(Mandatory)][string]$Cwd
     )
+    if (-not (Test-AccountFolder $Target)) { return }
     if ((Get-ConfigDirKey $Source) -eq (Get-ConfigDirKey $Target)) { return }
     New-Item -ItemType Directory -Path $Target -Force | Out-Null
     foreach ($name in $script:SyncItems) {
@@ -412,8 +441,9 @@ function Invoke-Switch {
         $t = Find-Transcript -SessionId $sid
         if (-not $t) { Send-SwitchResult -Call $Call -Id $id -Status 'failed' -Reason 'no_transcript'; return }
         if (-not $t.cwd -or -not (Test-Path -LiteralPath $t.cwd -PathType Container)) { Send-SwitchResult -Call $Call -Id $id -Status 'failed' -Reason 'no_cwd'; return }
-        # The folder holding the transcript: <folder>\projects\<project dir>\<sid>.jsonl.
-        $source = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $t.path))
+        # Settings and trust come from the developer's normal folder, preferring the one holding
+        # the transcript (<folder>\projects\<project dir>\<sid>.jsonl) when it is a normal folder.
+        $source = Get-NormalFolder -Prefer (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $t.path)))
     } catch {
         Send-SwitchResult -Call $Call -Id $id -Status 'failed' -Reason 'no_transcript'
         return
@@ -430,7 +460,8 @@ function Invoke-Switch {
             try { & $Notify 'Claude monitor' ('Joe is moving "{0}" to {1}. Sign in when the new window opens.' -f $title, $shownLabel) } catch { }
             & $Sleep $script:NoticeWaitSeconds
         }
-        Sync-AccountFolder -Source $source -Target $target.folder -Cwd $t.cwd
+        # A normal-folder target (switching back to the developer's own account) only gets the transcript.
+        if (Test-AccountFolder $target.folder) { Sync-AccountFolder -Source $source -Target $target.folder -Cwd $t.cwd }
         # Stop before copying: the old process may still be writing the transcript. If it will not
         # stop, nothing is copied or launched (two live windows would diverge).
         $stopped = try { & $Stop $sid } catch { 'still_running' }
