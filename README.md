@@ -134,7 +134,33 @@ Telegram tells you what happens: 🔁 switching, 🔑 waiting for a sign-in, ✅
 
 **First sign-in per account per PC.** Each account gets its own folder on that PC: `%USERPROFILE%\.claude-accounts\<label>`. The developer signs in there once, then the PC remembers it. The monitor never sees passwords or sign-in codes.
 
-**Update every PC to reporter 1.1.0.** Switching needs it. Run the update command from step 8 in the downloaded `reporter` folder: `powershell -ExecutionPolicy Bypass -File install.ps1` (add `-ConfigDir "<folder>"` if that PC was installed with one). It also sets up the "ClaudeMonitor switch" scheduled task. PCs on an older version show "Update the reporter on this PC".
+**Update every PC to reporter 1.2.0.** Switching needs 1.1.0 or newer and sending prompts needs 1.2.0. Run the update command from step 8 in the downloaded `reporter` folder: `powershell -ExecutionPolicy Bypass -File install.ps1` (add `-ConfigDir "<folder>"` if that PC was installed with one). It also sets up the "ClaudeMonitor switch" scheduled task. PCs on an older version show "Update the reporter on this PC".
+
+### The session table
+
+On the Overview, each account row shows **N sessions ▾**. Press it to open the session table for that account. The account's own page has the same table. Tick the sessions you want (the boxes work per account). A row that cannot be picked is greyed out with a reason: `busy working`, `update the reporter on this PC`, `moved to <label>`, `switch in progress`, or `account at limit: switch it instead`.
+
+- **Switch selected (n)** moves the ticked sessions to another account. Switching works on one PC at a time, so tick sessions from one PC only.
+- **Send prompt to selected (n)** sends a message to the ticked sessions (see below).
+- In the switch list, an account that needs a sign-in shows only **Send to developer**. A limit that has already reset shows "5h reset" or "week reset".
+- The badge **Update the reporter** shows on the Overview and in Setup next to a PC that runs an older reporter than the one you published.
+
+### Send a prompt
+
+Use this to tell a running session what to do next, from the panel.
+
+1. Tick one or more sessions, press **Send prompt to selected (n)**, type the message (up to 2000 characters) and press **Send prompt**.
+2. The developer gets a Windows pop-up and a notice in the status line. 30 seconds later that session's Claude Code window is closed and reopened with your prompt.
+3. When Claude gives its first answer, it appears in the session table: "Prompt sent ... -> answered ...". Open it to read the prompt and the answer.
+
+Telegram only says 💬 answered, ⚠️ failed or ⌛ expired. It never contains the prompt or the answer.
+
+Privacy: the prompt and the answer are kept for 7 days and then deleted. Nothing else from the conversation is ever stored.
+
+Rules:
+- The PC needs reporter 1.2.0 and Claude Code installed with the standard installer (`claude.exe`). A Claude Code installed with npm cannot receive prompts (switching still works).
+- An account that is at its limit cannot take a prompt. Switch the session instead.
+- If the account is not signed in on that PC, the prompt fails with a "not signed in" reason.
 
 **Remove an account login from a PC.** Uninstalling never deletes these folders. To remove one, run in PowerShell:
 
@@ -152,14 +178,24 @@ The last part clears the setting again, so Claude Code in that PowerShell window
 
 The panel's **Help** page explains the same things in short form.
 
-## 10. Troubleshooting
+## 10. Publish a reporter update
+
+After 1.2.0, PCs can update themselves, but only when you approve a version. This is on purpose: to push code to every PC, an attacker would need both your GitHub and your dashboard login, so one stolen account is not enough.
+
+1. On the PC that has the code (committed, with the new version number in `reporter\ClaudeMonitor.psm1`), run in PowerShell in the project folder: `tools/release-reporter.ps1 -Version x.y.z`. It checks the version matches and nothing is uncommitted, creates and pushes the tag `reporter-v<x.y.z>`, downloads that release and prints **Version** and **SHA-256**.
+2. In the panel open **Setup**, **Reporter updates**, paste the Version and the SHA-256 and press **Publish**.
+3. Within about a minute each PC downloads the release, checks the SHA-256, installs it and Telegram says ⬆️ updated, or ⚠️ failed with a reason. A failed version is tried again after an hour.
+
+**One manual update first.** Every PC must be updated to 1.2.0 by hand once (the update command in step 8). After that, updates arrive by themselves.
+
+## 11. Troubleshooting
 
 - **The panel does not load or says it cannot reach the database:** free Supabase projects pause after a week without use. Open the Supabase dashboard and press **Restore project**, wait a few minutes, and reload.
 - **"Unidentified account" or a device shows no account:** the Claude account email is not in the list in Setup (or has a typo). Add it, or fix it. Make sure the user is logged in to Claude Code with that account.
 - **Nothing appears for a computer:** read the reporter log at `%LOCALAPPDATA%\ClaudeMonitor\reporter.log`. Errors such as "send failed" usually mean a wrong URL or key, no internet, or a revoked device. Create a new device and re-run the install command.
 - **Login code rejected:** check that your computer clock is correct.
 
-## 11. For developers
+## 12. For developers
 
 - Install: `npm install`
 - Local database (needs Docker): `npx supabase start`, then `npx supabase db reset` (applies migrations and `supabase/seed.sql`, which holds fake `example.com` data only).
