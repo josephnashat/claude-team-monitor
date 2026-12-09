@@ -1,6 +1,6 @@
 import { db } from './db.js';
 import { h } from './dom.js';
-import { liveState, ago, toCsv, groupTotals, switchable } from './logic.js';
+import { liveState, ago, toCsv, groupTotals, switchable, movedAway } from './logic.js';
 import { mountPage, check, fmtDate, fmtDuration } from './page.js';
 import { openSwitchPicker, switchCapable, UPDATE_REPORTER } from './switch.js';
 
@@ -30,8 +30,27 @@ export function renderAccount(main, routeName) {
       db.from('settings').select('idle_alert_hours').eq('id', 1).maybeSingle(),
     ]);
     check(acct, sessions, history, events, devices, settings);
+    // Rows of the open sessions under any account, and their switch requests: a session that moved
+    // to another account keeps its old row here, which cannot be switched again.
+    const openIds = [...new Set(sessions.data.filter((s) => s.state !== 'ended' && s.ended_at == null).map((s) => s.session_id))];
+    let peers = [];
+    const latestReq = new Map();
+    if (openIds.length) {
+      const [rows, reqs] = await Promise.all([
+        db.from('sessions').select('id, device_id, session_id, account_id, last_seen_at').in('session_id', openIds),
+        db.from('switch_requests').select('device_id, session_id, to_account, status, created_at').in('session_id', openIds)
+          .order('created_at', { ascending: false }),
+      ]);
+      check(rows);
+      peers = rows.data;
+      // Optional: without requests only the newer-row rule applies.
+      for (const r of reqs.error ? [] : reqs.data) {
+        const k = `${r.device_id}|${r.session_id}`;
+        if (!latestReq.has(k)) latestReq.set(k, r);
+      }
+    }
     return { now: new Date(), acct: acct.data, sessions: sessions.data, history: history.data,
-      idleHours: settings.data?.idle_alert_hours,
+      idleHours: settings.data?.idle_alert_hours, peers, latestReq,
       events: events.data, devices: new Map(devices.data.map((d) => [d.id, d.name])),
       deviceRows: new Map(devices.data.map((d) => [d.id, d])) };
   };
@@ -154,6 +173,7 @@ function resultsView(f, d, truncated, state, reload) {
 function switchButton(s, d, reload) {
   if (s.state === 'ended' || s.ended_at != null) return null;
   const dev = d.deviceRows.get(s.device_id);
+  if (movedAway(s, d.peers, d.latestReq.get(`${s.device_id}|${s.session_id}`))) return null;
   if (switchable(s, dev, d.now, d.idleHours)) {
     // In a <summary>, preventDefault keeps the click from opening or closing the details.
     return h('button', { type: 'button', class: 'switch-btn', onclick: (e) => {

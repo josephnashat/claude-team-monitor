@@ -1,6 +1,6 @@
 import { db } from './db.js';
 import { h } from './dom.js';
-import { liveState, limitView, forecast, ago, semverLt, visibleWarnings, optionalResult, switchable, stuckGroups } from './logic.js';
+import { liveState, limitView, forecast, ago, semverLt, visibleWarnings, optionalResult, switchable, stuckGroups, movedAway } from './logic.js';
 import { renderInsights } from './insights.js';
 import { renderNotifications } from './notifications.js';
 import { dismissControl } from './dismiss.js';
@@ -134,8 +134,10 @@ function switchContext(d, refresh) {
   const reqOf = (s) => latest.get(`${s.device_id}|${s.session_id}`);
   // A request the PC is already working on cannot be replaced (request_switch refuses it).
   const inProgress = (s) => { const r = reqOf(s); return !!r && r.status !== 'pending' && OPEN_STATUSES.includes(r.status); };
-  const groups = byKey(stuckGroups(d.sessions.filter((s) => !inProgress(s)), d.devices, d.now, idle), 'account_id');
-  return { now: d.now, idle, devicesBy, labels, reqOf, inProgress, groups, refresh };
+  // The old row of a session that now runs under another account cannot be switched either.
+  const moved = (s) => movedAway(s, d.sessions, reqOf(s));
+  const groups = byKey(stuckGroups(d.sessions.filter((s) => !inProgress(s) && !moved(s)), d.devices, d.now, idle, reqOf), 'account_id');
+  return { now: d.now, idle, devicesBy, labels, reqOf, inProgress, moved, groups, refresh };
 }
 
 // Status badge of the session's latest switch request, plus its Switch button.
@@ -143,7 +145,7 @@ function switchControls(s, ctx) {
   const req = ctx.reqOf(s);
   const dev = ctx.devicesBy.get(s.device_id);
   let btn = null;
-  if (!ctx.inProgress(s)) {
+  if (!ctx.inProgress(s) && !ctx.moved(s)) {
     if (switchable(s, dev, ctx.now, ctx.idle)) {
       btn = h('button', { type: 'button', class: 'switch-btn', onclick: () => openSwitchPicker([s.id], ctx.refresh) }, 'Switch');
     } else if (!switchCapable(dev)) {

@@ -244,12 +244,29 @@ export function switchable(session, device, now, idleAlertHours = 3) {
   return !fresh;
 }
 
+// Sessions are unique per (session_id, account_id), so after a switch the old row stays (not
+// ended) under the old account. That row cannot be switched again (request_switch refuses it):
+// true when `sessions` holds a newer row for the same PC and session under another account, or
+// the session's latest switch request is done to another account.
+export function movedAway(session, sessions, latestRequest) {
+  if (!session) return false;
+  const seen = ms(session.last_seen_at);
+  for (const o of sessions || []) {
+    if (o === session || o.id === session.id) continue;
+    if (o.device_id === session.device_id && o.session_id === session.session_id
+        && o.account_id !== session.account_id && ms(o.last_seen_at) > seen) return true;
+  }
+  return latestRequest?.status === 'done' && latestRequest.to_account !== session.account_id;
+}
+
 // Per (device, account) with two or more switchable sessions: the "Switch these N" groups.
-export function stuckGroups(sessions, devices, now, idleAlertHours = 3) {
+// `latestRequest(session)` gives the session's latest switch request, if known.
+export function stuckGroups(sessions, devices, now, idleAlertHours = 3, latestRequest = () => undefined) {
   const byId = new Map((devices || []).map((d) => [d.id, d]));
   const groups = new Map();
   for (const s of sessions || []) {
     if (!switchable(s, byId.get(s.device_id), now, idleAlertHours)) continue;
+    if (movedAway(s, sessions, latestRequest(s))) continue;
     const key = `${s.device_id}|${s.account_id}`;
     const g = groups.get(key) || { device_id: s.device_id, account_id: s.account_id, session_ids: [] };
     g.session_ids.push(s.id);
@@ -273,7 +290,7 @@ export function switchStatusText(req, label) {
     case 'started': return `Started on ${label}`;
     case 'needs_sign_in': return `Waiting for sign-in to ${label}`;
     case 'done': return `Running on ${label}`;
-    case 'failed': return `Failed: ${req.reason}`;
+    case 'failed': return `Failed: ${req.reason || 'unknown'}`;
     case 'wrong_account': return 'Signed in to another account';
     case 'expired': return 'Expired';
     case 'cancelled': return 'Cancelled';

@@ -1,7 +1,7 @@
 process.env.TZ = 'UTC';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, switchable, stuckGroups, optionGroups, switchStatusText } from '../js/logic.js';
+import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, switchable, stuckGroups, optionGroups, switchStatusText, movedAway } from '../js/logic.js';
 
 const now = new Date('2026-12-08T12:00:00Z');
 const minAgo = (m) => new Date(now.getTime() - m * 60000).toISOString();
@@ -298,8 +298,46 @@ test('switchStatusText(req, label): one text per status', () => {
   assert.equal(t('needs_sign_in'), 'Waiting for sign-in to Acme');
   assert.equal(t('done'), 'Running on Acme');
   assert.equal(t('failed', { reason: 'no_cwd' }), 'Failed: no_cwd');
+  assert.equal(t('failed'), 'Failed: unknown');
+  assert.equal(t('failed', { reason: null }), 'Failed: unknown');
   assert.equal(t('wrong_account'), 'Signed in to another account');
   assert.equal(t('expired'), 'Expired');
   assert.equal(t('cancelled'), 'Cancelled');
   assert.equal(t('mystery'), 'mystery');
+});
+
+test('movedAway: a row whose session now runs under another account is not switchable', () => {
+  const sid = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const oldRow = ssn({ id: 1, session_id: sid, account_id: 5, last_seen_at: minAgo(60) });
+  const newRow = ssn({ id: 2, session_id: sid, account_id: 6, last_seen_at: minAgo(1) });
+  const otherPc = ssn({ id: 3, session_id: sid, account_id: 7, device_id: 2, last_seen_at: minAgo(0) });
+  const sameAcct = ssn({ id: 4, session_id: sid, account_id: 5, last_seen_at: minAgo(0) });
+  // A newer row for the same PC and session under another account.
+  assert.equal(movedAway(oldRow, [oldRow, newRow]), true);
+  assert.equal(movedAway(newRow, [oldRow, newRow]), false);
+  assert.equal(movedAway(oldRow, [oldRow]), false);
+  assert.equal(movedAway(oldRow, [oldRow, otherPc]), false);
+  assert.equal(movedAway(oldRow, [oldRow, sameAcct]), false);
+  assert.equal(movedAway(oldRow, null), false);
+  // The latest request for the session is done to another account.
+  const req = (extra) => ({ device_id: 1, session_id: sid, status: 'done', to_account: 6, ...extra });
+  assert.equal(movedAway(oldRow, [oldRow], req()), true);
+  assert.equal(movedAway(newRow, [newRow], req()), false);
+  assert.equal(movedAway(oldRow, [oldRow], req({ status: 'started' })), false);
+  assert.equal(movedAway(oldRow, [oldRow], req({ status: 'failed' })), false);
+  assert.equal(movedAway(oldRow, [oldRow], undefined), false);
+  assert.equal(movedAway(undefined, [oldRow]), false);
+});
+
+test('stuckGroups: leaves out sessions that moved to another account', () => {
+  const sid = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const sessions = [
+    ssn({ id: 1, session_id: sid, last_seen_at: minAgo(60) }),
+    ssn({ id: 2, session_id: 'b', last_seen_at: minAgo(5) }),
+    ssn({ id: 3, session_id: 'c', last_seen_at: minAgo(5) }),
+    ssn({ id: 9, session_id: sid, account_id: 6, last_seen_at: minAgo(1) }),
+  ];
+  assert.deepEqual(stuckGroups(sessions, [dev()], now, 3), [{ device_id: 1, account_id: 5, session_ids: [2, 3] }]);
+  const done = { device_id: 1, session_id: 'b', status: 'done', to_account: 6 };
+  assert.deepEqual(stuckGroups(sessions, [dev()], now, 3, (s) => (s.session_id === 'b' ? done : undefined)), []);
 });
