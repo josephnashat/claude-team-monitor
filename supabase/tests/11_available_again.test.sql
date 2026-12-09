@@ -2,7 +2,7 @@ begin;
 create extension if not exists pgtap;
 \ir support/helpers.inc
 
-select plan(13);
+select plan(20);
 
 select tests.make_account('Alpha', 'alpha@example.test', 'main') as a1 \gset
 select tests.make_account('Beta', 'beta@example.test', 'main') as a2 \gset
@@ -10,6 +10,10 @@ select tests.make_account('Gamma', 'gamma@example.test', 'main') as a3 \gset
 select tests.make_account('Delta', 'delta@example.test', 'main') as a4 \gset
 select tests.make_account('Eps', 'eps@example.test', 'main') as a5 \gset
 select tests.make_account('Zeta', 'zeta@example.test', 'main') as a6 \gset
+select tests.make_account('Eta', 'eta@example.test', 'main') as a7 \gset
+select tests.make_account('Theta', 'theta@example.test', 'main') as a8 \gset
+select tests.make_account('Iota', 'iota@example.test', 'main') as a9 \gset
+select tests.make_account('Kappa', 'kappa@example.test', 'main') as a10 \gset
 
 -- fixed "now" for every call
 \set now '''2030-01-10 12:00:00+00'''
@@ -84,6 +88,49 @@ insert into limit_events (account_id, win, at, resets_at, resolved_at)
 select notify_available_again(:now);
 select is((select count(*)::int from alerts where key = 'available:' || :'e6'), 0,
   'resolved_events_ignored: no alert');
+
+-- future-reset unresolved event blocks even with no status row
+insert into limit_events (account_id, win, at, resets_at)
+  values (:'a7', 'five_hour', timestamptz '2030-01-10 06:00:00+00', timestamptz '2030-01-10 11:00:00+00'),
+         (:'a7', 'seven_day', timestamptz '2030-01-10 07:00:00+00', timestamptz '2030-01-12 00:00:00+00');
+select notify_available_again(:now);
+select is((select count(*)::int from alerts where message like '%Eta%'), 0,
+  'future_event_blocks: no status row, no alert');
+-- ... and with a stale status showing 60%
+insert into account_status (account_id, five_hour_pct, seven_day_pct, reported_at)
+  values (:'a7', 10, 60, timestamptz '2030-01-10 05:00:00+00');
+select notify_available_again(:now);
+select is((select count(*)::int from alerts where message like '%Eta%'), 0,
+  'future_event_blocks: stale status, no alert');
+select is((select count(*)::int from limit_events where account_id = :'a7' and resolved_at is null), 2,
+  'future_event_blocks: both stay unresolved');
+
+-- two clear events in one run: one alert, newest event's window
+insert into limit_events (account_id, win, at, resets_at)
+  values (:'a8', 'seven_day', timestamptz '2030-01-08 06:00:00+00', timestamptz '2030-01-09 00:00:00+00'),
+         (:'a8', 'five_hour', timestamptz '2030-01-10 06:00:00+00', timestamptz '2030-01-10 11:00:00+00');
+select notify_available_again(:now);
+select is((select array_agg(message) from alerts where message like '%Theta%'),
+  array[E'\u2705 Theta is available again (5-hour limit reset)'], 'multi_clear: one alert for newest event');
+select is((select count(*)::int from limit_events where account_id = :'a8' and resolved_at is null), 0,
+  'multi_clear: both resolved');
+
+-- known window with null resets_at clears on fresh status, keeps window copy
+insert into limit_events (account_id, win, at, resets_at)
+  values (:'a9', 'seven_day', timestamptz '2030-01-10 10:00:00+00', null);
+insert into account_status (account_id, five_hour_pct, seven_day_pct, reported_at)
+  values (:'a9', null, null, timestamptz '2030-01-10 11:00:00+00');
+select notify_available_again(:now);
+select is((select message from alerts where message like '%Iota%'),
+  E'\u2705 Iota is available again (weekly limit reset)', 'null_resets_at: clears on fresh status with null pcts');
+
+-- null resets_at older than 7 days: silent
+insert into limit_events (account_id, win, at, resets_at)
+  values (:'a10', 'five_hour', timestamptz '2030-01-02 10:00:00+00', null);
+select notify_available_again(:now);
+select is((select count(*)::int from alerts where message like '%Kappa%')
+  + (select count(*)::int from limit_events where account_id = :'a10' and resolved_at is null), 0,
+  'null_resets_at_old: resolved silently');
 
 -- internal function is not callable by clients
 select tests.as_anon();

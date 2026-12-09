@@ -13,11 +13,22 @@ declare
   newest record;
   clear_ids bigint[];
 begin
-  -- Unknown-window events older than 7 days: resolve silently.
+  -- Events without a known reset time (unknown window, or null resets_at) older than
+  -- 7 days: resolve silently.
   update limit_events set resolved_at = p_now
-   where resolved_at is null and win = 'unknown' and at < p_now - interval '7 days';
+   where resolved_at is null and (win = 'unknown' or resets_at is null)
+     and at < p_now - interval '7 days';
 
   for acc in select distinct account_id from limit_events where resolved_at is null loop
+    -- Blocked while an unresolved event still has a reset in the future (status may be stale).
+    if exists (
+      select 1 from limit_events b
+       where b.account_id = acc.account_id and b.resolved_at is null
+         and b.win <> 'unknown' and b.resets_at > p_now
+    ) then
+      continue;
+    end if;
+
     -- Blocked while a window is at 100% with a reset still in the future.
     if exists (
       select 1 from account_status s
@@ -32,8 +43,8 @@ begin
       from limit_events e
       left join account_status s on s.account_id = e.account_id
      where e.account_id = acc.account_id and e.resolved_at is null
-       and ((e.win <> 'unknown' and e.resets_at <= p_now)
-         or (e.win = 'unknown' and s.reported_at > e.at
+       and ((e.resets_at <= p_now)
+         or (e.resets_at is null and s.reported_at > e.at
              and coalesce(s.five_hour_pct, 0) < 100 and coalesce(s.seven_day_pct, 0) < 100));
     if clear_ids is null then continue; end if;
 
