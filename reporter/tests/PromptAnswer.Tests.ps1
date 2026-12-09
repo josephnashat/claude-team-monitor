@@ -89,9 +89,10 @@ BeforeAll {
     }
 
     function script:Invoke-Stop {
-        param([string]$Transcript)
-        $in = @{ session_id = 's1'; cwd = 'D:\x\proj'; hook_event_name = 'Stop'; transcript_path = $Transcript } | ConvertTo-Json -Compress
-        Invoke-Script 'hook.ps1' -Arguments '-Event', 'stop' -Stdin $in
+        param([string]$Transcript, [string]$Event = 'stop')
+        $name = if ($Event -eq 'stop_failure') { 'StopFailure' } else { 'Stop' }
+        $in = @{ session_id = 's1'; cwd = 'D:\x\proj'; hook_event_name = $name; transcript_path = $Transcript; error_type = 'rate_limit' } | ConvertTo-Json -Compress
+        Invoke-Script 'hook.ps1' -Arguments '-Event', $Event -Stdin $in
     }
 }
 
@@ -240,6 +241,28 @@ Describe 'hook.ps1 stop with a prompt request' {
         $items = @(Get-Outbox $h)
         $items.Count | Should -Be 1
         $items[0].event | Should -Be 'stop'
+    }
+    It 'a stop_failure ends the prompted turn too: it queues the answer once, then a later stop sends none' {
+        $h = New-TestHome
+        Save-SessionPrompt -SessionId 's1' -RequestId 47 -OpenedAt $script:opened
+        $t = New-AnsweredTranscript
+        $r = Invoke-Stop $t -Event 'stop_failure'
+        $r.Code | Should -Be 0
+        $r.Out | Should -BeNullOrEmpty
+        $items = @(Get-Outbox $h)
+        $answers = @($items | Where-Object { $_.PSObject.Properties['rpc'] })
+        $answers.Count | Should -Be 1
+        $answers[0].rpc | Should -Be 'prompt_answer'
+        $answers[0].id | Should -Be 47
+        $answers[0].transcript_path | Should -Be $t
+        @($items | Where-Object { $_.PSObject.Properties['event'] -and $_.event -eq 'stop_failure' }).Count | Should -Be 1
+        $st = Get-Content (Join-Path $h 'state\s1.json') -Raw | ConvertFrom-Json
+        $st.PSObject.Properties.Name | Should -Not -Contain 'prompt_request_id'
+
+        # First event wins: the Stop that may follow sends no second answer.
+        Remove-Item (Join-Path $h 'outbox') -Recurse
+        (Invoke-Stop $t).Code | Should -Be 0
+        @(Get-Outbox $h | Where-Object { $_.PSObject.Properties['rpc'] }).Count | Should -Be 0
     }
     It 'does not read the transcript: a missing file still queues the item' {
         $h = New-TestHome
