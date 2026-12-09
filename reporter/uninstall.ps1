@@ -84,7 +84,8 @@ try {
     }
 
     Unregister-SwitchTask
-    Write-Host 'Removed the scheduled task "ClaudeMonitor switch".'
+    if (Test-SwitchTaskLogMode) { Write-Host 'Scheduled task skipped (test log mode).' }
+    else { Write-Host 'Removed the scheduled task "ClaudeMonitor switch".' }
 
     # Only delete a directory that really is a reporter home.
     if ((Test-Path -LiteralPath $cfgFile) -or (Test-Path -LiteralPath (Join-Path $reporterHome 'ClaudeMonitor.psm1'))) {

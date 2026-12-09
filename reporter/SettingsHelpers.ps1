@@ -69,11 +69,16 @@ function Register-SwitchTask {
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $me
     $repeat = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1)
     $trigger.Repetition = $repeat.Repetition
+    $trigger.Repetition.Duration = ''   # empty = repeat indefinitely
     $principal = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
     Register-ScheduledTask -TaskName $script:SwitchTaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+    # The logon trigger alone would leave it idle until the next logon: start it now.
+    Start-ScheduledTask -TaskName $script:SwitchTaskName
 }
+
+function Test-SwitchTaskLogMode { return [bool]$env:CLAUDE_MONITOR_SWITCH_TASK_LOG }
 
 function Unregister-SwitchTask {
     if ($env:CLAUDE_MONITOR_SWITCH_TASK_LOG) {

@@ -403,6 +403,9 @@ Describe 'switch task' {
         (Install $e).Code | Should -Be 0
         foreach ($f in 'switch.ps1', 'switch-launch.vbs', 'Switch.psm1') { Test-Path (Join-Path $e.Home $f) | Should -BeTrue }
         Task-Log $e | Should -Be @('register ' + (Join-Path $e.Home 'switch-launch.vbs'))
+        $r = Install $e
+        $r.Out | Should -Match 'Scheduled task skipped \(test log mode\)\.'
+        $r.Out | Should -Not -Match 'Registered the scheduled task'
     }
     It 'update mode registers the task again' {
         $e = New-Env
@@ -444,6 +447,8 @@ Describe 'switch task' {
         $r = Invoke-Installer 'uninstall.ps1' $e.Home @('-ConfigDir', ('"' + $e.Cfg + '"')) -Env @{ USERPROFILE = $prof }
         $r.Code | Should -Be 0
         Task-Log $e | Should -Contain 'unregister'
+        $r.Out | Should -Match 'Scheduled task skipped \(test log mode\)\.'
+        $r.Out | Should -Not -Match 'Removed the scheduled task'
         Test-Path $e.Home | Should -BeFalse
         Test-Path (Join-Path $acct 'marker.txt') | Should -BeTrue
     }
@@ -464,15 +469,19 @@ Describe 'Register-SwitchTask' {
     BeforeAll { . (Join-Path $script:reporter 'SettingsHelpers.ps1') }
     It 'builds a per-user interactive task that runs every minute and does not touch Task Scheduler in the test' {
         $env:CLAUDE_MONITOR_SWITCH_TASK_LOG = $null
-        Mock Register-ScheduledTask { }
+        $script:calls = [System.Collections.Generic.List[string]]::new()
+        Mock Register-ScheduledTask { $script:calls.Add('register') }
+        Mock Start-ScheduledTask { $script:calls.Add('start:' + $TaskName) }
         Register-SwitchTask 'C:\h\switch-launch.vbs'
         Should -Invoke Register-ScheduledTask -Times 1 -Exactly -ParameterFilter {
             $TaskName -eq 'ClaudeMonitor switch' -and $Force -and
             $Action.Execute -eq 'wscript.exe' -and $Action.Arguments -eq '"C:\h\switch-launch.vbs"' -and
-            $Trigger.Repetition.Interval -eq 'PT1M' -and
+            $Trigger.Repetition.Interval -eq 'PT1M' -and [string]::IsNullOrEmpty($Trigger.Repetition.Duration) -and
             $Principal.LogonType -eq 'Interactive' -and
             $Settings.MultipleInstances -eq 'IgnoreNew' -and $Settings.DisallowStartIfOnBatteries -eq $false -and
             $Settings.StopIfGoingOnBatteries -eq $false -and $Settings.ExecutionTimeLimit -eq 'PT10M'
         }
+        # Started right away (the logon trigger alone would wait for the next logon), after registering.
+        $script:calls | Should -Be @('register', 'start:ClaudeMonitor switch')
     }
 }

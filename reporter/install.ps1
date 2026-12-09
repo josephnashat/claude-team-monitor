@@ -156,7 +156,8 @@ try {
     # 5. The per-user task that runs the switch runner every minute (replaces an existing one).
     if (-not $SkipSwitchTask) {
         Register-SwitchTask (Join-Path $reporterHome 'switch-launch.vbs')
-        Write-Host 'Registered the scheduled task "ClaudeMonitor switch".'
+        if (Test-SwitchTaskLogMode) { Write-Host 'Scheduled task skipped (test log mode).' }
+        else { Write-Host 'Registered and started the scheduled task "ClaudeMonitor switch".' }
     }
 
     # 6. Test call (synchronous, same payload + send path as the hooks).
