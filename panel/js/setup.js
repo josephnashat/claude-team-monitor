@@ -2,7 +2,7 @@ import { db } from './db.js';
 import { h } from './dom.js';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import { withTimeout, onStop, stopPage, check, fmtDate } from './page.js';
-import { ago, optionalResult } from './logic.js';
+import { ago, optionalResult, needsUpdate, FALLBACK_REPORTER_VERSION } from './logic.js';
 
 // Run an async action, showing its outcome in a status element.
 async function act(status, fn, okText, btn) {
@@ -246,6 +246,53 @@ function deviceRow(v, now, refresh) {
     cell);
 }
 
+// ---- Reporter updates ----
+// Published release (null when none yet) plus the devices, to show who is outdated.
+async function loadRelease() {
+  const [rel, dev] = await Promise.all([
+    db.from('reporter_release').select('version, sha256, published_at').eq('id', 1).maybeSingle(),
+    db.from('devices').select('id, name, reporter_version').is('revoked_at', null).order('name'),
+  ]);
+  check(rel);
+  check(dev);
+  return { release: rel.data || null, devices: dev.data };
+}
+
+function releaseSection() {
+  const status = h('small', { role: 'status' });
+  return section('Reporter updates', loadRelease, ({ release, devices }, refresh) => {
+    const latest = release?.version || FALLBACK_REPORTER_VERSION;
+    const form = h('form', { class: 'row-form', onsubmit: async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      const version = f.version.value.trim();
+      const sha256 = f.sha256.value.trim().toLowerCase();
+      if (!/^\d+\.\d+\.\d+$/.test(version)) { status.className = 'error'; status.textContent = 'Version must look like 1.2.3.'; return; }
+      if (!/^[0-9a-f]{64}$/.test(sha256)) { status.className = 'error'; status.textContent = 'SHA-256 must be 64 hex characters.'; return; }
+      const ok = await act(status, async () => check(await db.rpc('publish_reporter_release', { p_version: version, p_sha256: sha256 })), 'Published.', e.submitter);
+      if (ok) refresh();
+    } },
+    field('Version', input('version', '', { required: true, placeholder: 'e.g. 1.2.0' })),
+    field('SHA-256', input('sha256', '', { required: true, autocomplete: 'off', spellcheck: false })),
+    h('button', { type: 'submit' }, 'Publish'), status);
+    const list = devices.length === 0 ? h('p', { class: 'muted' }, 'No devices.') : h('table', null,
+      h('thead', null, h('tr', null, ['Device', 'Reporter', ''].map((c) => h('th', { scope: 'col' }, c)))),
+      h('tbody', null, devices.map((v) => h('tr', null,
+        h('td', { 'data-label': 'Device' }, h('strong', null, v.name)),
+        h('td', { 'data-label': 'Reporter' }, v.reporter_version || '-'),
+        h('td', { 'data-label': 'Status' }, needsUpdate(v.reporter_version, latest)
+          ? h('span', { class: 'badge outdated' }, 'Update the reporter') : 'up to date')))));
+    return [
+      release
+        ? h('p', null, h('strong', null, `Published: ${release.version}`), ` (${fmtDate(release.published_at)})`)
+        : h('p', { class: 'muted' }, `Nothing published yet (devices are compared with ${FALLBACK_REPORTER_VERSION}).`),
+      h('p', null, '1. Run tools/release-reporter.ps1 -Version x.y.z on the PC with the code.'),
+      h('p', null, '2. Paste the version and SHA-256 here.'),
+      form, list,
+    ];
+  });
+}
+
 // ---- Settings (Alerts, Housekeeping) ----
 async function loadSettings() {
   const r = await db.from('settings').select('*').eq('id', 1).maybeSingle();
@@ -329,5 +376,5 @@ function housekeepingSection() {
 
 export function renderSetup(main) {
   stopPage();
-  main.replaceChildren(h('h1', null, 'Setup'), installSection(), accountsSection(), devicesSection(), alertsSection(), housekeepingSection());
+  main.replaceChildren(h('h1', null, 'Setup'), installSection(), accountsSection(), devicesSection(), releaseSection(), alertsSection(), housekeepingSection());
 }

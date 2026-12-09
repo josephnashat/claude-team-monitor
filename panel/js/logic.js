@@ -113,6 +113,15 @@ export function semverLt(a, b) {
   return false;
 }
 
+// Latest reporter version assumed when no release is published yet.
+export const FALLBACK_REPORTER_VERSION = '1.2.0';
+
+// True when a device's reporter is older than the published version; no version means too old.
+export function needsUpdate(deviceVersion, latest) {
+  if (!latest) return false;
+  return !deviceVersion || semverLt(deviceVersion, latest);
+}
+
 // Demand view data for one period from demand_summary() rows ({ days, kind, key, n }).
 export function demandView(rows, days) {
   const pick = (kind) => (rows || []).filter((r) => r.days === days && r.kind === kind)

@@ -1,7 +1,7 @@
 process.env.TZ = 'UTC';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, switchable, stuckGroups, optionGroups, switchStatusText, movedAway, rowBlockReason, promptBlockReason, limitText, promptStatusText, atLimitAccountIds } from '../js/logic.js';
+import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, switchable, stuckGroups, optionGroups, switchStatusText, movedAway, rowBlockReason, promptBlockReason, limitText, promptStatusText, atLimitAccountIds, needsUpdate } from '../js/logic.js';
 
 const now = new Date('2026-12-08T12:00:00Z');
 const minAgo = (m) => new Date(now.getTime() - m * 60000).toISOString();
@@ -407,4 +407,13 @@ test('atLimitAccountIds: a window at 100% with a future reset', () => {
   ];
   assert.deepEqual([...atLimitAccountIds(rows, now)].sort(), ['a1', 'a2']);
   assert.equal(atLimitAccountIds(null, now).size, 0);
+});
+
+test('needsUpdate compares the device version to the published one', () => {
+  assert.equal(needsUpdate('1.1.0', '1.2.0'), true);
+  assert.equal(needsUpdate('1.10.0', '1.9.0'), false);
+  assert.equal(needsUpdate('1.2.0', '1.2.0'), false);
+  assert.equal(needsUpdate(null, '1.2.0'), true);
+  assert.equal(needsUpdate('', '1.2.0'), true);
+  assert.equal(needsUpdate('1.2.0', null), false);
 });

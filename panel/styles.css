@@ -77,6 +77,7 @@ tbody tr:hover { background: var(--panel); }
 .badge.limited { color: var(--alert); border-color: var(--alert); }
 .badge.idle { color: var(--accent); border-color: var(--accent); }
 .badge.offline { color: var(--muted); }
+.badge.outdated { color: var(--alert); border-color: var(--alert); margin-left: .3rem; }
 
 .limit { min-width: 9rem; }
 .bar { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; margin-bottom: .2rem; }

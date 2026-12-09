@@ -1,6 +1,6 @@
 import { db } from './db.js';
 import { h } from './dom.js';
-import { liveState, limitView, forecast, ago, semverLt, visibleWarnings, optionalResult, rowBlockReason, promptBlockReason, atLimitAccountIds } from './logic.js';
+import { liveState, limitView, forecast, ago, semverLt, visibleWarnings, optionalResult, rowBlockReason, promptBlockReason, atLimitAccountIds, needsUpdate, FALLBACK_REPORTER_VERSION } from './logic.js';
 import { renderInsights } from './insights.js';
 import { renderNotifications } from './notifications.js';
 import { dismissControl } from './dismiss.js';
@@ -66,8 +66,9 @@ async function load() {
       .order('created_at', { ascending: false }).limit(200),
     db.from('switch_requests').select('*').eq('kind', 'prompt').gte('created_at', promptSince)
       .order('created_at', { ascending: false }).limit(200),
+    db.from('reporter_release').select('version').eq('id', 1).maybeSingle(),
   ].map((q) => optionalResult(q, OPTIONAL_TIMEOUT_MS)));
-  const [[accounts, status, sessions, devices, samples, settings, next], [insights, dismissals, notes, switches, prompts]] =
+  const [[accounts, status, sessions, devices, samples, settings, next], [insights, dismissals, notes, switches, prompts, release]] =
     await Promise.all([required, optional]);
   for (const r of [accounts, status, sessions, devices, samples, settings, next]) if (r.error) throw r.error;
   return {
@@ -83,6 +84,8 @@ async function load() {
     switches: switches.error ? [] : switches.data || [],
     // Recent prompts with their answers (optional too: only the Last prompt column needs them).
     prompts: prompts.error ? [] : prompts.data || [],
+    // Published reporter version (optional: a failed load falls back to the built-in one).
+    latestReporter: (!release.error && release.data?.version) || FALLBACK_REPORTER_VERSION,
   };
 }
 
@@ -132,10 +135,17 @@ function enrich(d) {
   });
 }
 
+// "Update the reporter" badge for a known device whose reporter is older than the published one.
+function outdatedBadge(dev, latest) {
+  return dev && needsUpdate(dev.reporter_version, latest)
+    ? h('span', { class: 'badge outdated', title: `Reporter ${dev.reporter_version || 'unknown'}, latest ${latest}` }, 'Update the reporter')
+    : null;
+}
+
 // Data the session tables need: block reasons, latest switch and prompt per session.
 // `requests` are switch_requests rows of both kinds (duplicates by id are fine); `labels` maps
 // account id -> label; `devices` are device rows (a revoked or unknown device counts as too old).
-export function sessionContext({ now, idle, sessions, requests, labels, devices, blocked, refresh }) {
+export function sessionContext({ now, idle, sessions, requests, labels, devices, blocked, refresh, latestReporter }) {
   const devicesBy = new Map(devices.filter((x) => x.revoked_at == null).map((x) => [x.id, x]));
   const unique = [...new Map(requests.map((r) => [r.id, r])).values()]
     .sort((p, q) => new Date(q.created_at) - new Date(p.created_at)); // newest first
@@ -148,7 +158,7 @@ export function sessionContext({ now, idle, sessions, requests, labels, devices,
   const key = (s) => `${s.device_id}|${s.session_id}`;
   const recentSwitch = (r) => r && (OPEN_STATUSES.includes(r.status) || now - new Date(r.updated_at) < SWITCH_RECENT_MS);
   return {
-    now, idle, devicesBy, labels, refresh,
+    now, idle, devicesBy, labels, refresh, latestReporter,
     block: {
       now, idleAlertHours: idle, sessions, requests: unique, blockedAccountIds: blocked,
       accountsById: new Map([...labels].map(([id, label]) => [id, { label }])),
@@ -214,7 +224,7 @@ export function sessionTable(accountId, rows, ctx) {
       h('td', { 'data-label': SESSION_COLS[2] }, h('span', { class: `badge ${st}` }, st),
         sw ? h('span', { class: 'sw-inline' }, switchStatusBadge(sw, ctx.labels.get(sw.to_account)),
           sw.status === 'pending' ? cancelSwitchButton(sw, ctx.refresh) : null) : null),
-      h('td', { 'data-label': SESSION_COLS[3] }, dev?.name || s.computer || '-', s.win_user ? h('small', null, s.win_user) : null),
+      h('td', { 'data-label': SESSION_COLS[3] }, dev?.name || s.computer || '-', ' ', outdatedBadge(dev, ctx.latestReporter), s.win_user ? h('small', null, s.win_user) : null),
       h('td', { 'data-label': SESSION_COLS[4] }, s.project || '-'),
       h('td', { 'data-label': SESSION_COLS[5] }, s.started_at ? ago(s.started_at, ctx.now) : '-'),
       h('td', { 'data-label': SESSION_COLS[6], class: 'prompt' },
@@ -262,7 +272,7 @@ function row(r, d, ctx) {
       h('a', { href: `#account-${encodeURIComponent(a.id)}`, class: 'label' }, a.label),
       a.owner ? h('small', null, a.owner) : null),
     h('td', { 'data-label': COLS[1] }, h('span', { class: `badge ${r.state}` }, r.state)),
-    h('td', { 'data-label': COLS[2] }, device || '-'),
+    h('td', { 'data-label': COLS[2] }, device || '-', ' ', outdatedBadge(r.dev, d.latestReporter)),
     h('td', { 'data-label': COLS[3] }, s?.project || a.current_project || '-'),
     h('td', { 'data-label': COLS[4], class: 'title' }, s?.title || '-',
       more ? h('small', null, more) : null),
@@ -335,7 +345,7 @@ function draw(main, d, onDismiss) {
   const ctx = sessionContext({
     now: d.now, idle: d.settings?.idle_alert_hours, sessions: d.sessions, requests: [...d.switches, ...d.prompts],
     labels: new Map(d.accounts.map((a) => [a.id, a.label])), devices: d.devices,
-    blocked: atLimitAccountIds(d.status, d.now), refresh: onDismiss,
+    blocked: atLimitAccountIds(d.status, d.now), refresh: onDismiss, latestReporter: d.latestReporter,
   });
   main.replaceChildren(...[
     h('h1', null, 'Overview', h('small', { class: 'muted stamp' }, `updated ${d.now.toLocaleTimeString('en-GB')}`)),
