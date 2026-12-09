@@ -54,6 +54,13 @@ try {
         }
     }
 
+    # The /notify-joe command of this config folder.
+    $cmdFile = Join-Path (Join-Path $ConfigDir 'commands') 'notify-joe.md'
+    if (Test-Path -LiteralPath $cmdFile) {
+        Remove-Item -LiteralPath $cmdFile -Force
+        Write-Host "Removed $cmdFile."
+    }
+
     # Still installed into another config folder: keep the home, forget only this folder.
     if ($null -ne $cfg -and $dirs.Contains($key)) { $dirs.Remove($key) }
     if ($null -ne $cfg -and $dirs.Count -gt 0) {

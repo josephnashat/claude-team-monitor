@@ -38,11 +38,12 @@ try {
     # Validate settings first so an invalid file aborts before anything is touched.
     $settings = Read-Settings $settingsPath
     $settingsBefore = $settings | ConvertTo-Json -Depth 20 -Compress
+    $template = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'commands\notify-joe.md'), [Text.Encoding]::UTF8)
 
     # 1. Copy scripts.
     New-Item -ItemType Directory -Path $reporterHome -Force | Out-Null
     if ((Resolve-Path -LiteralPath $PSScriptRoot).Path -ne (Resolve-Path -LiteralPath $reporterHome).Path) {
-        foreach ($f in 'ClaudeMonitor.psm1', 'statusline.ps1', 'hook.ps1', 'send.ps1', 'uninstall.ps1', 'SettingsHelpers.ps1') {
+        foreach ($f in 'ClaudeMonitor.psm1', 'statusline.ps1', 'hook.ps1', 'send.ps1', 'notify.ps1', 'uninstall.ps1', 'SettingsHelpers.ps1') {
             Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination (Join-Path $reporterHome $f) -Force
         }
     }
@@ -106,13 +107,18 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "icacls failed to restrict $cfgFile" }
     [IO.File]::WriteAllText($cfgFile, ($config | ConvertTo-Json -Depth 10), (New-Object Text.UTF8Encoding $false))
 
+    # 4. The /notify-joe custom command for this config folder (our own file: always overwritten).
+    $cmdDir = Join-Path $ConfigDir 'commands'
+    New-Item -ItemType Directory -Path $cmdDir -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $cmdDir 'notify-joe.md'), $template.Replace('{{REPORTER_HOME}}', $homeFwd), (New-Object Text.UTF8Encoding $false))
+
     if (-not (Test-Path -LiteralPath $settingsPath) -or (($settings | ConvertTo-Json -Depth 20 -Compress) -ne $settingsBefore)) {
         Write-Settings $settingsPath $settings
     }
     Write-Host "Installed to $reporterHome; Claude Code settings updated at $settingsPath."
     if ($previous) { Write-Host "Your existing status line is kept and chained: $previous" }
 
-    # 4. Test call (synchronous, same payload + send path as the hooks).
+    # 5. Test call (synchronous, same payload + send path as the hooks).
     if (-not $SkipTestCall) {
         try {
             $payload = New-ReportPayload -Event 'session_start' -HookInput ([pscustomobject]@{ session_id = ('install-test-' + [guid]::NewGuid().ToString('N')); cwd = $reporterHome }) -Account (Get-ClaudeAccount -ConfigDir $ConfigDir) -Device (Get-DeviceContext)

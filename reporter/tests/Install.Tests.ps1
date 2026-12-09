@@ -190,6 +190,31 @@ Describe 'install.ps1' {
         (Uninstall $e).Code | Should -Be 0
         (Read-Json $e.Settings).statusLine.command | Should -Be 'my.cmd'
     }
+    It 'copies notify.ps1 and writes the /notify-joe command with the reporter home path' {
+        $e = New-Env
+        (Install $e).Code | Should -Be 0
+        Test-Path (Join-Path $e.Home 'notify.ps1') | Should -BeTrue
+        $md = Join-Path $e.Cfg 'commands\notify-joe.md'
+        Test-Path $md | Should -BeTrue
+        $bytes = [IO.File]::ReadAllBytes($md)
+        ($bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB) | Should -BeFalse
+        $t = [IO.File]::ReadAllText($md, [Text.Encoding]::UTF8)
+        $fwd = $e.Home -replace '\\', '/'
+        $t | Should -Match '^---\r?\ndescription: Notify Joe \(the monitor owner\) on Telegram and the dashboard, now or when a condition becomes true\r?\nargument-hint: \[when <condition>:\] <message>\r?\n---'
+        $t.Contains('powershell -NoProfile -ExecutionPolicy Bypass -File "' + $fwd + '/notify.ps1" -Message ') | Should -BeTrue
+        $t.Contains('$ARGUMENTS') | Should -BeTrue
+        $t.Contains('{{REPORTER_HOME}}') | Should -BeFalse
+    }
+    It 'overwrites its own command file on re-install and keeps other commands' {
+        $e = New-Env
+        $cmds = Join-Path $e.Cfg 'commands'
+        New-Item -ItemType Directory $cmds | Out-Null
+        'mine' | Set-Content (Join-Path $cmds 'other.md')
+        'stale' | Set-Content (Join-Path $cmds 'notify-joe.md')
+        (Install $e).Code | Should -Be 0
+        (Get-Content (Join-Path $cmds 'notify-joe.md') -Raw) | Should -Match 'notify\.ps1'
+        (Get-Content (Join-Path $cmds 'other.md') -Raw).Trim() | Should -Be 'mine'
+    }
     It 'fails in -Silent mode when a value is missing' {
         $e = New-Env
         $r = Invoke-Installer 'install.ps1' $e.Home @('-SupabaseUrl', 'http://x', '-ConfigDir', ('"' + $e.Cfg + '"'), '-Silent', '-SkipTestCall')
@@ -251,6 +276,20 @@ Describe 'uninstall.ps1' {
         $now = (Get-Content $e.Settings -Raw | ConvertFrom-Json | ConvertTo-Json -Depth 20 -Compress)
         $now | Should -Be ($orig | ConvertFrom-Json | ConvertTo-Json -Depth 20 -Compress)
         Test-Path $e.Home | Should -BeFalse
+    }
+    It 'removes the /notify-joe command of the folder being uninstalled only' {
+        $a = New-Env
+        $b = [pscustomobject]@{ Home = $a.Home; Cfg = (Join-Path (Split-Path $a.Cfg) 'claude-b'); Settings = $null }
+        New-Item -ItemType Directory $b.Cfg | Out-Null
+        (Install $a).Code | Should -Be 0
+        (Install $b).Code | Should -Be 0
+        'mine' | Set-Content (Join-Path $a.Cfg 'commands\other.md')
+        (Uninstall $a).Code | Should -Be 0
+        Test-Path (Join-Path $a.Cfg 'commands\notify-joe.md') | Should -BeFalse
+        Test-Path (Join-Path $a.Cfg 'commands\other.md') | Should -BeTrue
+        Test-Path (Join-Path $b.Cfg 'commands\notify-joe.md') | Should -BeTrue
+        (Uninstall $b).Code | Should -Be 0
+        Test-Path (Join-Path $b.Cfg 'commands\notify-joe.md') | Should -BeFalse
     }
     It 'removes statusLine and hooks when there was no previous status line' {
         $e = New-Env
