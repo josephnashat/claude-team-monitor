@@ -1,7 +1,8 @@
 import { db } from './db.js';
 import { h } from './dom.js';
-import { liveState, ago, toCsv, groupTotals } from './logic.js';
+import { liveState, ago, toCsv, groupTotals, switchable } from './logic.js';
 import { mountPage, check, fmtDate, fmtDuration } from './page.js';
+import { openSwitchPicker, switchCapable, UPDATE_REPORTER } from './switch.js';
 
 const SESSION_LIMIT = 500;
 const HISTORY_LIMIT = 100;
@@ -25,13 +26,14 @@ export function renderAccount(main, routeName) {
         .order('at', { ascending: false }).limit(HISTORY_LIMIT),
       db.from('limit_events').select('*').eq('account_id', id).gte('at', since)
         .order('at', { ascending: false }),
-      db.from('devices').select('id, name'),
+      db.from('devices').select('id, name, reporter_version, revoked_at'),
       db.from('settings').select('idle_alert_hours').eq('id', 1).maybeSingle(),
     ]);
     check(acct, sessions, history, events, devices, settings);
     return { now: new Date(), acct: acct.data, sessions: sessions.data, history: history.data,
       idleHours: settings.data?.idle_alert_hours,
-      events: events.data, devices: new Map(devices.data.map((d) => [d.id, d.name])) };
+      events: events.data, devices: new Map(devices.data.map((d) => [d.id, d.name])),
+      deviceRows: new Map(devices.data.map((d) => [d.id, d])) };
   };
 
   const reload = mountPage(main, load, (d) => draw(main, d, state, reload));
@@ -86,7 +88,7 @@ function draw(main, d, state, reload) {
   const drawResults = () => {
     const f = rows.filter((r) => (!state.device || r.device === state.device)
       && (!state.project || r.project_key === state.project));
-    results.replaceChildren(...resultsView(f, d, rows.length >= SESSION_LIMIT, state));
+    results.replaceChildren(...resultsView(f, d, rows.length >= SESSION_LIMIT, state, reload));
   };
 
   const devices = [...new Set(rows.map((r) => r.device))].sort();
@@ -112,7 +114,7 @@ function draw(main, d, state, reload) {
 
 const RANGE_LABEL = (days) => (RANGES.find((r) => r[0] === days) || [0, `last ${days} days`])[1].toLowerCase();
 
-function resultsView(f, d, truncated, state) {
+function resultsView(f, d, truncated, state, reload) {
   const money = (n) => `$${Number(n).toFixed(2)}`;
   const totals = (title, key) => {
     const t = groupTotals(f, key).sort((x, y) => y.cost - x.cost);
@@ -143,12 +145,30 @@ function resultsView(f, d, truncated, state) {
     h('h2', null, 'Sessions', h('span', { class: 'count' }, f.length), copy, status),
     truncated ? h('div', { class: 'banner', role: 'status' },
       `Showing only the latest ${SESSION_LIMIT} sessions in the ${RANGE_LABEL(state.days)}. Narrow the date range to see older ones.`) : null,
-    f.length === 0 ? h('p', { class: 'muted' }, 'No sessions match.') : h('div', { class: 'sessions' }, f.map((s) => sessionItem(s, d.now))));
+    f.length === 0 ? h('p', { class: 'muted' }, 'No sessions match.') : h('div', { class: 'sessions' }, f.map((s) => sessionItem(s, d, reload))));
 
   return [log, totals('Totals by project', 'project_key'), totals('Totals by device', 'device')];
 }
 
-function sessionItem(s, now) {
+// Switch button for a session that has not ended; disabled when the PC's reporter is too old.
+function switchButton(s, d, reload) {
+  if (s.state === 'ended' || s.ended_at != null) return null;
+  const dev = d.deviceRows.get(s.device_id);
+  if (switchable(s, dev, d.now, d.idleHours)) {
+    // In a <summary>, preventDefault keeps the click from opening or closing the details.
+    return h('button', { type: 'button', class: 'switch-btn', onclick: (e) => {
+      e.preventDefault();
+      openSwitchPicker([s.id], reload);
+    } }, 'Switch');
+  }
+  if (!switchCapable(dev)) {
+    return h('button', { type: 'button', class: 'switch-btn', disabled: true, title: UPDATE_REPORTER,
+      'aria-label': `Switch: ${UPDATE_REPORTER}` }, 'Switch');
+  }
+  return null;
+}
+
+function sessionItem(s, d, reload) {
   const dur = fmtDuration(s.started_at, s.ended_at ?? s.last_seen_at);
   const fields = [
     ['Device', s.device], ['User', s.win_user], ['Directory', s.cwd], ['Branch', s.branch],
@@ -160,6 +180,7 @@ function sessionItem(s, now) {
   return h('details', null,
     h('summary', null,
       h('strong', null, s.title || '(untitled)'),
+      switchButton(s, d, reload),
       h('small', null, `${s.device} · ${fmtDate(s.started_at)} · ${dur} · $${Number(s.cost_usd).toFixed(2)}`)),
     h('dl', null, fields.flatMap(([k, v]) => [h('dt', null, k), h('dd', null, v || '-')])));
 }
