@@ -26,6 +26,7 @@ export function mountPage(main, load, draw) {
   let alive = true;
   onStop(() => { alive = false; });
   async function go() {
+    if (!alive) return; // the page was left: never touch main for it again
     main.replaceChildren(h('p', { class: 'muted' }, 'Loading...'));
     try {
       const d = await withTimeout(load());

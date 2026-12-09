@@ -1,0 +1,595 @@
+Set-StrictMode -Version Latest
+# Account folders for session switching: each account a PC uses gets its own Claude config folder
+# under %USERPROFILE%\.claude-accounts. Claude Code keeps that account's login there; this module
+# never reads .credentials.json and learns login state only from `claude auth status --text`.
+
+Import-Module (Join-Path $PSScriptRoot 'ClaudeMonitor.psm1')
+
+$script:SyncItems = @('settings.json', 'CLAUDE.md', 'commands', 'agents', 'skills')
+
+function Get-AccountsRoot {
+    return (Join-Path $env:USERPROFILE '.claude-accounts')
+}
+
+function Get-DefaultConfigDir {
+    return (Join-Path $env:USERPROFILE '.claude')
+}
+
+function Test-DefaultConfigDir {
+    param([string]$Dir)
+    return ((Get-ConfigDirKey $Dir) -eq (Get-ConfigDirKey (Get-DefaultConfigDir)))
+}
+
+function Test-AccountFolder {
+    # True for a folder under %USERPROFILE%\.claude-accounts (the switch runner's own folders).
+    # Any other folder is the developer's normal folder: a switch never changes it.
+    param([string]$Dir)
+    $key = Get-ConfigDirKey $Dir
+    if (-not $key) { return $false }
+    $root = (Get-ConfigDirKey (Get-AccountsRoot)) + '\'
+    return $key.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)
+}
+
+function Get-NormalFolders {
+    # The developer's normal Claude config folders: installed config_dirs entries that are not
+    # account folders, else the default folder. A malformed config.json gives the default folder.
+    param($Config)
+    if (-not $PSBoundParameters.ContainsKey('Config')) { try { $Config = Read-ReporterConfig } catch { $Config = $null } }
+    $normals = @()
+    try { $normals = @((Get-ConfigDirEntries $Config).Values | ForEach-Object { $_.config_dir } | Where-Object { $_ -is [string] -and $_ -and -not (Test-AccountFolder $_) }) } catch { }
+    if ($normals.Count -eq 0) { $normals = @(Get-DefaultConfigDir) }
+    return [string[]]$normals
+}
+
+function Get-NormalFolder {
+    # The normal folder to copy settings and trust from: with several, the one the transcript came
+    # from (Prefer) if it is one of them, else the default folder, else the first.
+    param([string]$Prefer, $Config)
+    $normals = if ($PSBoundParameters.ContainsKey('Config')) { @(Get-NormalFolders -Config $Config) } else { @(Get-NormalFolders) }
+    if ($Prefer) {
+        $pk = Get-ConfigDirKey $Prefer
+        foreach ($n in $normals) { if ((Get-ConfigDirKey $n) -eq $pk) { return [string]$n } }
+    }
+    foreach ($n in $normals) { if (Test-DefaultConfigDir $n) { return [string]$n } }
+    return [string]$normals[0]
+}
+
+function ConvertTo-SafeLabel {
+    param([string]$Label)
+    $s = ([string]$Label) -replace '[^A-Za-z0-9._-]', '_'
+    $s = $s.Trim('.')
+    if ($s.Length -gt 40) { $s = $s.Substring(0, 40).Trim('.') }
+    if (-not $s) { return 'account' }
+    return $s
+}
+
+function Invoke-ClaudeAuthStatus {
+    # Runs `claude auth status --text` with CLAUDE_CONFIG_DIR set for the child process only.
+    # The default folder runs without the variable: Claude Code keeps its state in
+    # %USERPROFILE%\.claude.json only when CLAUDE_CONFIG_DIR is unset.
+    param([string]$ConfigDir)
+    $psi = New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName = Join-Path $env:SystemRoot 'System32\cmd.exe'
+    $psi.Arguments = '/d /c claude auth status --text'
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $psi.EnvironmentVariables.Remove('CLAUDE_CONFIG_DIR')
+    if (-not (Test-DefaultConfigDir $ConfigDir)) { $psi.EnvironmentVariables['CLAUDE_CONFIG_DIR'] = $ConfigDir }
+    $p = [Diagnostics.Process]::Start($psi)
+    $errTask = $p.StandardError.ReadToEndAsync()
+    $outTask = $p.StandardOutput.ReadToEndAsync()
+    if (-not $p.WaitForExit(30000)) {
+        # cmd.exe has started claude (and node) under it: end the whole tree.
+        try { & (Join-Path $env:SystemRoot 'System32\taskkill.exe') /T /F /PID $p.Id 2>&1 | Out-Null } catch { }
+        try { if (-not $p.HasExited) { $p.Kill() } } catch { }
+        return @{ ExitCode = -1; Output = '' }
+    }
+    $null = $errTask.Result
+    return @{ ExitCode = $p.ExitCode; Output = $outTask.Result }
+}
+
+function Get-LoginStatus {
+    param(
+        [Parameter(Mandatory)][string]$ConfigDir,
+        [scriptblock]$Run = { param($ConfigDir) Invoke-ClaudeAuthStatus -ConfigDir $ConfigDir }
+    )
+    # known = the check gave a real answer: exit 1 (signed out) or exit 0 with an Email line.
+    # A throw, a timeout, a missing `claude` (9009) or other output leaves the folder's owner unknown.
+    $status = @{ email = $null; signed_in = $false; ends_at = $null; known = $false }
+    try { $r = & $Run $ConfigDir } catch { return $status }
+    if ($null -eq $r) { return $status }
+    $text = (@($r.Output) | ForEach-Object { [string]$_ }) -join "`n"
+    foreach ($line in ($text -split "`r?`n")) {
+        if ($line -match '^\s*Email:\s*(\S+)') { $status.email = $Matches[1] }
+        elseif ($line -match '^\s*Sign-in ends:.*\(([^)]+)\)') { $status.ends_at = $Matches[1].Trim() }
+    }
+    $status.known = (($r.ExitCode -eq 1) -or ($r.ExitCode -eq 0 -and $status.email))
+    $status.signed_in = ($status.known -and $r.ExitCode -eq 0)
+    return $status
+}
+
+function Get-KnownFolders {
+    # The developer's normal folders (installed, else the default) plus every account folder.
+    # A malformed config.json falls back to the default folder.
+    param($Config)
+    $list = New-Object Collections.Generic.List[string]
+    $seen = @{}
+    $installed = if ($PSBoundParameters.ContainsKey('Config')) { @(Get-NormalFolders -Config $Config) } else { @(Get-NormalFolders) }
+    $accounts = @()
+    $root = Get-AccountsRoot
+    if (Test-Path -LiteralPath $root -PathType Container) {
+        $accounts = @(Get-ChildItem -LiteralPath $root -Directory | ForEach-Object { $_.FullName })
+    }
+    foreach ($d in @($installed) + @($accounts)) {
+        $k = Get-ConfigDirKey ([string]$d)
+        if (-not $k -or $seen.ContainsKey($k)) { continue }
+        if (-not (Test-Path -LiteralPath $d -PathType Container)) { continue }
+        $seen[$k] = $true
+        $list.Add([string]$d)
+    }
+    return $list.ToArray()
+}
+
+function Get-LoginReport {
+    # [{email, signed_in, ends_at}] for every known folder that has a login email; one row per
+    # email (case-insensitive), a signed-in folder wins over a signed-out one.
+    param([scriptblock]$Run)
+    $byEmail = [ordered]@{}
+    foreach ($f in (Get-KnownFolders)) {
+        $s = if ($Run) { Get-LoginStatus -ConfigDir $f -Run $Run } else { Get-LoginStatus -ConfigDir $f }
+        if (-not $s.known -or -not $s.email) { continue }
+        $k = $s.email.ToLowerInvariant()
+        if (-not $byEmail.Contains($k) -or ($s.signed_in -and -not $byEmail[$k].signed_in)) { $byEmail[$k] = $s }
+    }
+    return @($byEmail.Values)
+}
+
+function Resolve-TargetFolder {
+    # The folder to run the target account in. A folder already signed in to that email wins;
+    # otherwise the label's folder, unless it belongs to another email (then <label>-2, -3, ...).
+    param(
+        [Parameter(Mandatory)][string]$Email,
+        [Parameter(Mandatory)][string]$Label,
+        [scriptblock]$Run
+    )
+    $status = { param($Dir) if ($Run) { Get-LoginStatus -ConfigDir $Dir -Run $Run } else { Get-LoginStatus -ConfigDir $Dir } }
+    foreach ($f in (Get-KnownFolders)) {
+        $s = & $status $f
+        if ($s.signed_in -and $s.email -and ($s.email -ieq $Email)) { return @{ folder = $f; signed_in = $true } }
+    }
+    $root = Get-AccountsRoot
+    $safe = ConvertTo-SafeLabel $Label
+    for ($i = 1; $i -le 100; $i++) {
+        $name = if ($i -eq 1) { $safe } else { "$safe-$i" }
+        $dir = Join-Path $root $name
+        if (Test-Path -LiteralPath $dir -PathType Leaf) { continue }
+        if (-not (Test-Path -LiteralPath $dir)) {
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+            return @{ folder = $dir; signed_in = $false }
+        }
+        $s = & $status $dir
+        # A folder whose login check failed may belong to another account: treat it as taken.
+        if ($s.known -and (-not $s.email -or ($s.email -ieq $Email))) { return @{ folder = $dir; signed_in = [bool]$s.signed_in } }
+    }
+    throw "No free account folder for $safe"
+}
+
+function Find-Transcript {
+    # Newest <folder>\projects\*\<sid>.jsonl; cwd is the last `cwd` field in the transcript.
+    param(
+        [Parameter(Mandatory)][string]$SessionId,
+        [string[]]$Folders = (Get-KnownFolders)
+    )
+    if ($SessionId -cnotmatch '^[0-9a-fA-F-]{36}\z') { return $null }
+    $best = $null
+    foreach ($f in $Folders) {
+        $projects = Join-Path $f 'projects'
+        if (-not (Test-Path -LiteralPath $projects -PathType Container)) { continue }
+        foreach ($pd in (Get-ChildItem -LiteralPath $projects -Directory)) {
+            $file = Join-Path $pd.FullName "$SessionId.jsonl"
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { continue }
+            $item = Get-Item -LiteralPath $file
+            if ($null -eq $best -or $item.LastWriteTimeUtc -gt $best.item.LastWriteTimeUtc) { $best = @{ item = $item; dir = $pd.Name } }
+        }
+    }
+    if ($null -eq $best) { return $null }
+    $cwd = $null
+    $lines = [IO.File]::ReadAllLines($best.item.FullName, [Text.Encoding]::UTF8)
+    for ($i = $lines.Length - 1; $i -ge 0; $i--) {
+        if ($lines[$i] -notmatch '"cwd"') { continue }
+        try { $v = Get-Prop ($lines[$i] | ConvertFrom-Json) @('cwd') } catch { continue }
+        if ($v -is [string] -and $v) { $cwd = $v; break }
+    }
+    return @{ path = $best.item.FullName; project_dir_name = $best.dir; cwd = $cwd }
+}
+
+function Get-ClaudeJsonPath {
+    # Claude Code's state file for a config folder (the default folder keeps it in %USERPROFILE%).
+    param([string]$ConfigDir)
+    if (Test-DefaultConfigDir $ConfigDir) { return (Join-Path $env:USERPROFILE '.claude.json') }
+    return (Join-Path $ConfigDir '.claude.json')
+}
+
+function New-JsonSerializer {
+    # Case-sensitive dictionaries: .claude.json can hold project keys differing only in case,
+    # which ConvertFrom-Json in Windows PowerShell 5.1 rejects.
+    Add-Type -AssemblyName System.Web.Extensions
+    $js = New-Object Web.Script.Serialization.JavaScriptSerializer
+    $js.MaxJsonLength = [int]::MaxValue
+    $js.RecursionLimit = 1000
+    return $js
+}
+
+function Copy-FolderTrust {
+    param([string]$Source, [string]$Target, [string]$Cwd)
+    $key = $Cwd.Replace('\', '/').TrimEnd('/')
+    $src = Get-ClaudeJsonPath $Source
+    if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { return }
+    $js = New-JsonSerializer
+    try { $sj = $js.DeserializeObject([IO.File]::ReadAllText($src, [Text.Encoding]::UTF8)) } catch { return }
+    $trusted = $false
+    $sp = if ($sj -is [Collections.IDictionary] -and $sj.ContainsKey('projects')) { $sj['projects'] } else { $null }
+    if ($sp -is [Collections.IDictionary]) {
+        foreach ($k in $sp.Keys) {
+            if ($k.Replace('\', '/').TrimEnd('/') -ine $key) { continue }
+            $e = $sp[$k]
+            if ($e -is [Collections.IDictionary] -and $e.ContainsKey('hasTrustDialogAccepted') -and $e['hasTrustDialogAccepted'] -eq $true) { $trusted = $true; break }
+        }
+    }
+    if (-not $trusted) { return }
+
+    $dst = Get-ClaudeJsonPath $Target
+    $tj = [Collections.Generic.Dictionary[string,object]]::new()
+    if (Test-Path -LiteralPath $dst -PathType Leaf) {
+        # An unreadable target file is left alone rather than replaced (it holds the login state).
+        try { $tj = $js.DeserializeObject([IO.File]::ReadAllText($dst, [Text.Encoding]::UTF8)) } catch { return }
+        if ($tj -isnot [Collections.IDictionary]) { return }
+    }
+    if (-not $tj.ContainsKey('projects') -or $tj['projects'] -isnot [Collections.IDictionary]) {
+        $tj['projects'] = [Collections.Generic.Dictionary[string,object]]::new()
+    }
+    $tp = $tj['projects']
+    $useKey = $key
+    foreach ($k in @($tp.Keys)) { if ($k.Replace('\', '/').TrimEnd('/') -ieq $key) { $useKey = $k; break } }
+    if (-not $tp.ContainsKey($useKey) -or $tp[$useKey] -isnot [Collections.IDictionary]) {
+        $tp[$useKey] = [Collections.Generic.Dictionary[string,object]]::new()
+    }
+    if ($tp[$useKey].ContainsKey('hasTrustDialogAccepted') -and $tp[$useKey]['hasTrustDialogAccepted'] -eq $true) { return }
+    $tp[$useKey]['hasTrustDialogAccepted'] = $true
+    $tmp = $dst + '.claude-monitor.tmp'
+    [IO.File]::WriteAllText($tmp, $js.Serialize($tj), (New-Object Text.UTF8Encoding $false))
+    Move-Item -LiteralPath $tmp -Destination $dst -Force
+}
+
+function Register-AccountFolder {
+    # Adds Target to the reporter's config_dirs with Source's previous status line, so hooks and
+    # the status line report from it as from an installed folder.
+    param([string]$Source, [string]$Target)
+    $cfgFile = Join-Path (Get-ReporterHome) 'config.json'
+    $cfg = Read-ReporterConfig
+    if ($cfg -isnot [pscustomobject]) { return }
+    $dirs = Get-ConfigDirEntries $cfg
+    $srcKey = Get-ConfigDirKey $Source
+    $from = if ($dirs.Contains($srcKey)) { $dirs[$srcKey] } else { $null }
+    $dirs[(Get-ConfigDirKey $Target)] = [pscustomobject]@{
+        config_dir = $Target
+        previous_statusline = (Get-Prop $from @('previous_statusline'))
+        previous_statusline_object = (Get-Prop $from @('previous_statusline_object'))
+    }
+    $cfg | Add-Member -NotePropertyName 'config_dirs' -NotePropertyValue $dirs -Force
+    # WriteAllText keeps the file's restricted ACL (set by install.ps1).
+    [IO.File]::WriteAllText($cfgFile, ($cfg | ConvertTo-Json -Depth 10), (New-Object Text.UTF8Encoding $false))
+}
+
+function Sync-AccountFolder {
+    # Refreshes Target from the developer's folder (Source): settings, CLAUDE.md, commands,
+    # agents, skills; folder trust for Cwd only if Source trusts it; registers Target.
+    # Only account folders are ever written: the developer's normal folder is left as it is.
+    param(
+        [Parameter(Mandatory)][string]$Source,
+        [Parameter(Mandatory)][string]$Target,
+        [Parameter(Mandatory)][string]$Cwd
+    )
+    if (-not (Test-AccountFolder $Target)) { return }
+    if ((Get-ConfigDirKey $Source) -eq (Get-ConfigDirKey $Target)) { return }
+    New-Item -ItemType Directory -Path $Target -Force | Out-Null
+    foreach ($name in $script:SyncItems) {
+        $from = Join-Path $Source $name
+        $to = Join-Path $Target $name
+        if (Test-Path -LiteralPath $from -PathType Leaf) {
+            Copy-Item -LiteralPath $from -Destination $to -Force
+        } elseif (Test-Path -LiteralPath $from -PathType Container) {
+            $base = (Get-Item -LiteralPath $from).FullName.TrimEnd('\')
+            foreach ($file in (Get-ChildItem -LiteralPath $from -Recurse -File -Force)) {
+                if ($file.Name -ieq '.credentials.json') { continue }
+                $dest = Join-Path $to $file.FullName.Substring($base.Length + 1)
+                New-Item -ItemType Directory -Path (Split-Path -Parent $dest) -Force | Out-Null
+                Copy-Item -LiteralPath $file.FullName -Destination $dest -Force
+            }
+        }
+    }
+    Copy-FolderTrust -Source $Source -Target $Target -Cwd $Cwd
+    Register-AccountFolder -Source $Source -Target $Target
+}
+
+function Copy-Transcript {
+    # Copies the transcript (and its sibling <sid> folder) to Target under the same project dir.
+    param(
+        [Parameter(Mandatory)][hashtable]$Transcript,
+        [Parameter(Mandatory)][string]$Target
+    )
+    $src = Get-Item -LiteralPath $Transcript.path
+    $destDir = Join-Path (Join-Path $Target 'projects') $Transcript.project_dir_name
+    if ((Get-ConfigDirKey $src.DirectoryName) -eq (Get-ConfigDirKey $destDir)) { return }
+    New-Item -ItemType Directory -Path $destDir -Force | Out-Null
+    Copy-Item -LiteralPath $src.FullName -Destination (Join-Path $destDir $src.Name) -Force
+    $sib = Join-Path $src.DirectoryName $src.BaseName
+    if (Test-Path -LiteralPath $sib -PathType Container) {
+        $destSib = Join-Path $destDir $src.BaseName
+        if (Test-Path -LiteralPath $destSib) { Remove-Item -LiteralPath $destSib -Recurse -Force }
+        Copy-Item -LiteralPath $sib -Destination $destSib -Recurse -Force
+    }
+}
+
+$script:ContinuePrompt = 'Continue where you left off.'
+$script:SessionIdPattern = '^[0-9a-fA-F-]{36}\z'
+$script:NoticeMinutes = 10
+$script:NoticeWaitSeconds = 30
+$script:LoginReportMinutes = 60
+
+function Invoke-DeviceRpc {
+    # Synchronous POST to a device RPC with this PC's token; returns the server's result.
+    param([Parameter(Mandatory)][string]$Rpc, [Parameter(Mandatory)][hashtable]$Body)
+    $cfg = Read-ReporterConfig
+    if (-not $cfg) { throw 'reporter not configured' }
+    $b = @{ p_token = $cfg.device_token }
+    foreach ($k in $Body.Keys) { $b[$k] = $Body[$k] }
+    $json = $b | ConvertTo-Json -Depth 6 -Compress
+    # Windows PowerShell 5.1 may default to TLS 1.0/1.1, which Supabase refuses.
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $headers = @{ apikey = $cfg.anon_key; Authorization = 'Bearer ' + $cfg.anon_key }
+    $uri = ([string]$cfg.supabase_url).TrimEnd('/') + '/rest/v1/rpc/' + $Rpc
+    return (Invoke-RestMethod -Uri $uri -Method Post -Headers $headers -TimeoutSec 15 `
+        -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)))
+}
+
+function ConvertTo-DisplayText {
+    # Server text shown to the developer (never executed): no control characters, bounded length.
+    param($Text, [int]$Max = 80)
+    $s = ([string]$Text) -replace '[\p{Cc}]', ' '
+    $s = $s.Trim()
+    if ($s.Length -gt $Max) { $s = $s.Substring(0, $Max) }
+    return $s
+}
+
+function ConvertTo-PsLiteral {
+    # A PowerShell single-quoted string literal. PowerShell also reads the typographic single
+    # quotes as quote characters, so every one of them is doubled too.
+    param([string]$Value)
+    $quotes = "['" + [char]0x2018 + [char]0x2019 + [char]0x201A + [char]0x201B + ']'
+    return "'" + ($Value -replace $quotes, '$0$0') + "'"
+}
+
+function New-ResumeScript {
+    # The fixed command the new window runs: go to the session's folder, select the account's
+    # config folder (the default folder runs without CLAUDE_CONFIG_DIR) and resume the session.
+    param([Parameter(Mandatory)][string]$Cwd, [Parameter(Mandatory)][string]$Folder, [Parameter(Mandatory)][string]$SessionId)
+    if ($SessionId -cnotmatch $script:SessionIdPattern) { throw 'bad session id' }
+    $envPart = if (Test-DefaultConfigDir $Folder) { 'Remove-Item Env:\CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue' } else { '$env:CLAUDE_CONFIG_DIR=' + (ConvertTo-PsLiteral $Folder) }
+    return ('Set-Location -LiteralPath {0}; {1}; claude --resume {2} {3}' -f (ConvertTo-PsLiteral $Cwd), $envPart, $SessionId, (ConvertTo-PsLiteral $script:ContinuePrompt))
+}
+
+function Start-ResumeWindow {
+    # Opens a visible PowerShell window running Script (process-scope Bypass, so an npm-installed
+    # claude.ps1 also runs under a Restricted policy). Windows PowerShell 5.1 joins -ArgumentList
+    # with spaces and no quoting, so the script goes in one double-quoted argument (it holds no
+    # double quotes: paths cannot, the session id is hex and the prompt is fixed).
+    # The window starts in USERPROFILE: Windows PowerShell 5.1 reads -WorkingDirectory as a wildcard
+    # path (a cwd with [ or ] fails); the script itself goes to Cwd with Set-Location -LiteralPath.
+    param([string]$Cwd, [Parameter(Mandatory)][string]$Script)
+    Start-Process powershell -WorkingDirectory $env:USERPROFILE -ArgumentList '-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ('"' + $Script + '"') | Out-Null
+}
+
+function Show-SwitchToast {
+    # Windows notification through WinRT; any failure is ignored (the status line notice remains).
+    param([string]$Title, [string]$Body)
+    try {
+        $null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+        $null = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
+        $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+        $xml.LoadXml(('<toast><visual><binding template="ToastGeneric"><text>{0}</text><text>{1}</text></binding></visual></toast>' -f [Security.SecurityElement]::Escape($Title), [Security.SecurityElement]::Escape($Body)))
+        $toast = New-Object Windows.UI.Notifications.ToastNotification $xml
+        $appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+        [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)
+    } catch { }
+}
+
+function Send-SwitchResult {
+    # Reports one result; logs the id, status, reason and the server's answer only. 'not_found'
+    # after a launch means the session already reported under the target (done): never retried.
+    param([scriptblock]$Call, [long]$Id, [string]$Status, [string]$Reason)
+    $answer = $null
+    try { $answer = & $Call 'switch_result' @{ p_id = $Id; p_status = $Status; p_reason = $(if ($Reason) { $Reason } else { $null }) } }
+    catch { $answer = 'error ' + $_.Exception.GetType().Name }
+    try { Write-ReporterLog ('switch {0}: {1}{2} -> {3}' -f $Id, $Status, $(if ($Reason) { " ($Reason)" } else { '' }), [string]$answer) } catch { }
+}
+
+function New-SwitchPlan {
+    # Checks one request and decides where it goes: transcript, cwd, normal (source) folder, target
+    # folder and whether the developer is warned first. Returns $null for a request without a valid
+    # id (skipped), else a plan; a plan with Fail set only reports that failure. Never throws.
+    param([Parameter(Mandatory)]$Request, [scriptblock]$Run)
+    $id = [long]0
+    if (-not [long]::TryParse([string](Get-Prop $Request @('id')), [ref]$id)) {
+        try { Write-ReporterLog 'switch: request without a valid id skipped' } catch { }
+        return $null
+    }
+    $plan = @{ Id = $id; Fail = $null }
+    $sid = [string](Get-Prop $Request @('session_id'))
+    $mode = [string](Get-Prop $Request @('mode'))
+    $email = [string](Get-Prop $Request @('email'))
+    $label = [string](Get-Prop $Request @('label'))
+    if ($sid -cnotmatch $script:SessionIdPattern -or $mode -notin 'auto', 'developer' -or -not $email.Trim() -or -not $label.Trim()) {
+        $plan.Fail = 'bad_request'
+        return $plan
+    }
+    $plan.SessionId = $sid
+    try {
+        $t = Find-Transcript -SessionId $sid
+        if (-not $t) { $plan.Fail = 'no_transcript'; return $plan }
+        if (-not $t.cwd -or -not (Test-Path -LiteralPath $t.cwd -PathType Container)) { $plan.Fail = 'no_cwd'; return $plan }
+        # Settings and trust come from the developer's normal folder, preferring the one holding
+        # the transcript (<folder>\projects\<project dir>\<sid>.jsonl) when it is a normal folder.
+        $plan.Transcript = $t
+        $plan.Source = Get-NormalFolder -Prefer (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $t.path)))
+    } catch {
+        $plan.Fail = 'no_transcript'
+        return $plan
+    }
+    try {
+        $target = if ($Run) { Resolve-TargetFolder -Email $email.Trim() -Label $label -Run $Run } else { Resolve-TargetFolder -Email $email.Trim() -Label $label }
+    } catch {
+        try { Write-ReporterLog ('switch {0}: {1}' -f $id, $_.Exception.GetType().Name) } catch { }
+        $plan.Fail = 'launch_error'
+        return $plan
+    }
+    $plan.Target = $target.folder
+    $plan.NeedsSignIn = -not $target.signed_in
+    $plan.Warn = ($mode -eq 'developer' -or $plan.NeedsSignIn)
+    $plan.Label = ConvertTo-DisplayText $label 40
+    $plan.Title = ConvertTo-DisplayText (Get-Prop $Request @('title'))
+    if (-not $plan.Title) { $plan.Title = 'this session' }
+    return $plan
+}
+
+function Save-PlanNotice {
+    # The status-line notice of the session being moved (sign in, or just a new window).
+    param([Parameter(Mandatory)][hashtable]$Plan, [datetime]$Now)
+    $tail = if ($Plan.NeedsSignIn) { 'sign in when the new window opens' } else { 'it will reopen in a new window' }
+    $notice = [string][char]0x26A0 + (' Joe is moving this session to {0}: {1}' -f $Plan.Label, $tail)
+    try { Save-SessionNotice -SessionId $Plan.SessionId -Text $notice -Until $Now.AddMinutes($script:NoticeMinutes) -Folder $Plan.Target } catch { }
+}
+
+function Get-PlanToast {
+    param([Parameter(Mandatory)][hashtable]$Plan)
+    $tail = if ($Plan.NeedsSignIn) { 'Sign in when the new window opens.' } else { 'It will reopen in a new window.' }
+    return ('Joe is moving "{0}" to {1}. {2}' -f $Plan.Title, $Plan.Label, $tail)
+}
+
+function Invoke-SwitchWarning {
+    # Warns the developer once for a set of plans: every session's notice first, then at most one
+    # toast (a sign-in one wins) and one 30 s wait. Plans that need no warning are ignored.
+    param([hashtable[]]$Plans, [scriptblock]$Notify, [scriptblock]$Sleep, [datetime]$Now)
+    $warn = @($Plans | Where-Object { $null -ne $_ -and -not $_.Fail -and $_.Warn })
+    if ($warn.Count -eq 0) { return }
+    foreach ($p in $warn) { Save-PlanNotice -Plan $p -Now $Now }
+    $first = @($warn | Where-Object { $_.NeedsSignIn }) + $warn | Select-Object -First 1
+    try { & $Notify 'Claude monitor' (Get-PlanToast $first) } catch { }
+    try { & $Sleep $script:NoticeWaitSeconds } catch { }
+}
+
+function Complete-Switch {
+    # Runs a plan: account folder refresh, stop of the old process, transcript copy, new window,
+    # result. Never throws.
+    param([Parameter(Mandatory)][hashtable]$Plan, [scriptblock]$Call, [scriptblock]$Launch, [scriptblock]$Stop)
+    if ($Plan.Fail) { Send-SwitchResult -Call $Call -Id $Plan.Id -Status 'failed' -Reason $Plan.Fail; return }
+    $t = $Plan.Transcript
+    try {
+        # A normal-folder target (switching back to the developer's own account) only gets the transcript.
+        if (Test-AccountFolder $Plan.Target) { Sync-AccountFolder -Source $Plan.Source -Target $Plan.Target -Cwd $t.cwd }
+        # Stop before copying: the old process may still be writing the transcript. If it will not
+        # stop, nothing is copied or launched (two live windows would diverge).
+        $stopped = try { & $Stop $Plan.SessionId } catch { 'still_running' }
+        if ([string]$stopped -eq 'still_running') { throw 'old process still running' }
+        Copy-Transcript -Transcript $t -Target $Plan.Target
+        & $Launch $t.cwd (New-ResumeScript -Cwd $t.cwd -Folder $Plan.Target -SessionId $Plan.SessionId)
+    } catch {
+        try { Write-ReporterLog ('switch {0}: {1}' -f $Plan.Id, $_.Exception.GetType().Name) } catch { }
+        Send-SwitchResult -Call $Call -Id $Plan.Id -Status 'failed' -Reason 'launch_error'
+        return
+    }
+    Send-SwitchResult -Call $Call -Id $Plan.Id -Status $(if ($Plan.NeedsSignIn) { 'needs_sign_in' } else { 'started' })
+}
+
+function Invoke-Switch {
+    # Moves one session to the request's account: checks, optional notice and wait, account folder
+    # refresh, stop of the old process, transcript copy, new window, result. Never throws.
+    param(
+        [Parameter(Mandatory)]$Request,
+        [scriptblock]$Call = { param($Rpc, $Body) Invoke-DeviceRpc -Rpc $Rpc -Body $Body },
+        [scriptblock]$Launch = { param($Cwd, $Script) Start-ResumeWindow -Cwd $Cwd -Script $Script },
+        [scriptblock]$Notify = { param($Title, $Body) Show-SwitchToast -Title $Title -Body $Body },
+        [scriptblock]$Sleep = { param($Seconds) Start-Sleep -Seconds $Seconds },
+        [scriptblock]$Stop = { param($SessionId) Stop-SessionProcess -SessionId $SessionId },
+        [scriptblock]$Run,
+        [datetime]$Now = (Get-Date)
+    )
+    $plan = New-SwitchPlan -Request $Request -Run $Run
+    if ($null -eq $plan) { return }
+    Invoke-SwitchWarning -Plans @($plan) -Notify $Notify -Sleep $Sleep -Now $Now
+    Complete-Switch -Plan $plan -Call $Call -Launch $Launch -Stop $Stop
+}
+
+function Send-LoginReport {
+    # Reports which accounts this PC is signed in to (emails and end dates only).
+    param([scriptblock]$Call, [scriptblock]$Run, [datetime]$Now)
+    $rows = if ($Run) { Get-LoginReport -Run $Run } else { Get-LoginReport }
+    $logins = @($rows | ForEach-Object { [ordered]@{ email = $_.email; signed_in = [bool]$_.signed_in; ends_at = $_.ends_at } })
+    $file = Join-Path (Get-ReporterHome) 'state\switch.json'
+    try {
+        New-Item -ItemType Directory -Path (Split-Path -Parent $file) -Force | Out-Null
+        [IO.File]::WriteAllText($file, (@{ logins_sent_at = $Now.ToUniversalTime().ToString('o') } | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false))
+    } catch { }
+    $answer = $null
+    try { $answer = & $Call 'report_logins' @{ p_logins = $logins } } catch { $answer = 'error ' + $_.Exception.GetType().Name }
+    try { Write-ReporterLog ('logins: {0} -> {1}' -f $logins.Count, [string]$answer) } catch { }
+}
+
+function Test-LoginReportDue {
+    # Local throttle: at most one login report per hour unless right after a switch.
+    param([datetime]$Now)
+    $file = Join-Path (Get-ReporterHome) 'state\switch.json'
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return $true }
+    try {
+        $j = Get-Content -LiteralPath $file -Raw -ErrorAction Stop | ConvertFrom-Json
+        $last = [datetime]::Parse([string]$j.logins_sent_at, $null, [Globalization.DateTimeStyles]::RoundtripKind)
+        return (($Now.ToUniversalTime() - $last.ToUniversalTime()).TotalMinutes -ge $script:LoginReportMinutes)
+    } catch { return $true }
+}
+
+function Invoke-SwitchPoll {
+    # One run of the scheduled task: fetch this PC's switch requests (one warning and wait for the
+    # whole batch), run them in order, and report
+    # sign-ins when the server asks (at most hourly) and once after any switch. Never throws.
+    param(
+        [scriptblock]$Call = { param($Rpc, $Body) Invoke-DeviceRpc -Rpc $Rpc -Body $Body },
+        [datetime]$Now = (Get-Date),
+        [scriptblock]$Run,
+        [scriptblock]$Launch = { param($Cwd, $Script) Start-ResumeWindow -Cwd $Cwd -Script $Script },
+        [scriptblock]$Notify = { param($Title, $Body) Show-SwitchToast -Title $Title -Body $Body },
+        [scriptblock]$Sleep = { param($Seconds) Start-Sleep -Seconds $Seconds },
+        [scriptblock]$Stop = { param($SessionId) Stop-SessionProcess -SessionId $SessionId }
+    )
+    try {
+        try { $r = & $Call 'next_switch' @{} } catch { Write-ReporterLog ('switch poll: ' + $_.Exception.GetType().Name); return }
+        $err = Get-Prop $r @('error')
+        if ($err) { Write-ReporterLog ('switch poll: ' + (ConvertTo-DisplayText $err 40)); return }
+        if ((Get-Prop $r @('logins_due')) -eq $true -and (Test-LoginReportDue -Now $Now)) {
+            Send-LoginReport -Call $Call -Run $Run -Now $Now
+        }
+        $requests = @(Get-Prop $r @('requests') | Where-Object { $null -ne $_ })
+        if ($requests.Count -eq 0) { return }
+        # Plan every request, warn the developer once for the whole batch, then run them in order.
+        $plans = @($requests | ForEach-Object { New-SwitchPlan -Request $_ -Run $Run } | Where-Object { $null -ne $_ })
+        Invoke-SwitchWarning -Plans $plans -Notify $Notify -Sleep $Sleep -Now $Now
+        foreach ($plan in $plans) { Complete-Switch -Plan $plan -Call $Call -Launch $Launch -Stop $Stop }
+        Send-LoginReport -Call $Call -Run $Run -Now $Now
+    } catch {
+        try { Write-ReporterLog ('switch poll error: ' + $_.Exception.GetType().Name) } catch { }
+    }
+}
+
+Export-ModuleMember -Function Get-AccountsRoot, ConvertTo-SafeLabel, Get-LoginStatus, Get-KnownFolders, Get-LoginReport, Resolve-TargetFolder, Find-Transcript, Sync-AccountFolder, Copy-Transcript, Invoke-DeviceRpc, Invoke-Switch, Invoke-SwitchPoll

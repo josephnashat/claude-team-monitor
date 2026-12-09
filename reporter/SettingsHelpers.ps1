@@ -52,3 +52,52 @@ function Set-Member {
     if ($null -ne $Obj.PSObject.Properties[$Name]) { $Obj.$Name = $Value }
     else { Add-Member -InputObject $Obj -NotePropertyName $Name -NotePropertyValue $Value }
 }
+
+$script:SwitchTaskName = 'ClaudeMonitor switch'
+
+function Register-SwitchTask {
+    # Per-user Scheduled Task: every minute, runs switch-launch.vbs hidden. Interactive logon type,
+    # so the new Claude Code window opens on the user's desktop. Replaces an existing task.
+    # CLAUDE_MONITOR_SWITCH_TASK_LOG (tests) logs the call instead of touching Task Scheduler.
+    param([Parameter(Mandatory)][string]$VbsPath)
+    if ($env:CLAUDE_MONITOR_SWITCH_TASK_LOG) {
+        Add-Content -LiteralPath $env:CLAUDE_MONITOR_SWITCH_TASK_LOG -Value ('register ' + $VbsPath)
+        return
+    }
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ('"' + $VbsPath + '"')
+    # One repeating trigger, so the runner polls once a minute: a one-time trigger 30 s from now that
+    # repeats every minute indefinitely (empty Duration). The logon trigger has no repetition: it only
+    # ensures a run at logon.
+    $logon = New-ScheduledTaskTrigger -AtLogOn -User $me
+    $now = New-ScheduledTaskTrigger -Once -At (Get-Date).AddSeconds(30) -RepetitionInterval (New-TimeSpan -Minutes 1)
+    $now.Repetition.Duration = ''
+    $trigger = @($logon, $now)
+    $principal = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
+    Register-ScheduledTask -TaskName $script:SwitchTaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+    # One run right away, before the one-time trigger fires.
+    Start-ScheduledTask -TaskName $script:SwitchTaskName
+}
+
+function Test-SwitchTaskLogMode { return [bool]$env:CLAUDE_MONITOR_SWITCH_TASK_LOG }
+
+function Unregister-SwitchTask {
+    if ($env:CLAUDE_MONITOR_SWITCH_TASK_LOG) {
+        Add-Content -LiteralPath $env:CLAUDE_MONITOR_SWITCH_TASK_LOG -Value 'unregister'
+        return
+    }
+    if (Get-ScheduledTask -TaskName $script:SwitchTaskName -ErrorAction SilentlyContinue) {
+        Unregister-ScheduledTask -TaskName $script:SwitchTaskName -Confirm:$false
+    }
+}
+
+function Test-AccountFolder {
+    # True for a folder under %USERPROFILE%\.claude-accounts (created by the switch runner).
+    param([string]$Dir)
+    $key = Get-ConfigDirKey $Dir
+    if (-not $key) { return $false }
+    $root = (Get-ConfigDirKey (Join-Path $env:USERPROFILE '.claude-accounts')) + '\'
+    return $key.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)
+}

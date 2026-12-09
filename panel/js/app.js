@@ -5,6 +5,7 @@ import { renderOverview, stopOverview } from './overview.js';
 import { renderAccount } from './account.js';
 import { renderDemand } from './demand.js';
 import { renderSetup } from './setup.js';
+import { renderHelp } from './help.js';
 import { stopPage } from './page.js';
 
 const main = document.getElementById('main');
@@ -14,6 +15,7 @@ const routes = {
   overview: renderOverview,
   demand: renderDemand,
   setup: renderSetup,
+  help: renderHelp,
 };
 
 function route() {

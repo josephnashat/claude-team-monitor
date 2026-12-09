@@ -227,3 +227,73 @@ export function optionalResult(query, ms) {
   const settled = Promise.resolve(query).then((r) => r, (error) => ({ data: null, error }));
   return Promise.race([settled, timeout]).finally(() => clearTimeout(t));
 }
+
+// ---- Account switch ----
+
+const SWITCH_MIN_VERSION = '1.1.0';
+
+// A session can be moved when its device runs reporter >= 1.1.0 (and is not revoked), the
+// session has not ended, and it is not working-and-fresh (same rule as the database).
+export function switchable(session, device, now, idleAlertHours = 3) {
+  if (!session || !device || device.revoked_at != null) return false;
+  if (!device.reporter_version || semverLt(device.reporter_version, SWITCH_MIN_VERSION)) return false;
+  if (session.state === 'ended' || session.ended_at != null) return false;
+  const staleMs = 2 * (Number(idleAlertHours) || 3) * HOUR;
+  const fresh = session.state === 'working'
+    && (session.last_working_at == null || ms(now) - ms(session.last_working_at) <= staleMs);
+  return !fresh;
+}
+
+// Sessions are unique per (session_id, account_id), so after a switch the old row stays (not
+// ended) under the old account. That row cannot be switched again (request_switch refuses it):
+// true when `sessions` holds a newer row for the same PC and session under another account, or
+// the session's latest switch request is done to another account.
+export function movedAway(session, sessions, latestRequest) {
+  if (!session) return false;
+  const seen = ms(session.last_seen_at);
+  for (const o of sessions || []) {
+    if (o === session || o.id === session.id) continue;
+    if (o.device_id === session.device_id && o.session_id === session.session_id
+        && o.account_id !== session.account_id && ms(o.last_seen_at) > seen) return true;
+  }
+  return latestRequest?.status === 'done' && latestRequest.to_account !== session.account_id;
+}
+
+// Per (device, account) with two or more switchable sessions: the "Switch these N" groups.
+// `latestRequest(session)` gives the session's latest switch request, if known.
+export function stuckGroups(sessions, devices, now, idleAlertHours = 3, latestRequest = () => undefined) {
+  const byId = new Map((devices || []).map((d) => [d.id, d]));
+  const groups = new Map();
+  for (const s of sessions || []) {
+    if (!switchable(s, byId.get(s.device_id), now, idleAlertHours)) continue;
+    if (movedAway(s, sessions, latestRequest(s))) continue;
+    const key = `${s.device_id}|${s.account_id}`;
+    const g = groups.get(key) || { device_id: s.device_id, account_id: s.account_id, session_ids: [] };
+    g.session_ids.push(s.id);
+    groups.set(key, g);
+  }
+  return [...groups.values()].filter((g) => g.session_ids.length >= 2);
+}
+
+// switch_options() result -> accounts split by group, in server order.
+export function optionGroups(options) {
+  const out = { ready: [], sign_in: [], unavailable: [] };
+  for (const a of options?.accounts || []) if (out[a.group]) out[a.group].push(a);
+  return out;
+}
+
+// Status line for a switch request; `label` is the target account's label.
+export function switchStatusText(req, label) {
+  switch (req?.status) {
+    case 'pending': return 'Waiting for the PC…';
+    case 'picked_up': return 'PC is switching…';
+    case 'started': return `Started on ${label}`;
+    case 'needs_sign_in': return `Waiting for sign-in to ${label}`;
+    case 'done': return `Running on ${label}`;
+    case 'failed': return `Failed: ${req.reason || 'unknown'}`;
+    case 'wrong_account': return 'Signed in to another account';
+    case 'expired': return 'Expired';
+    case 'cancelled': return 'Cancelled';
+    default: return String(req?.status ?? '');
+  }
+}

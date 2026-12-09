@@ -12,6 +12,8 @@ BeforeAll {
         $psi.RedirectStandardOutput = $true
         $psi.RedirectStandardError = $true
         $psi.EnvironmentVariables['CLAUDE_MONITOR_HOME'] = $Home_
+        # Never touch the real Task Scheduler: Register-/Unregister-SwitchTask only log their calls here.
+        $psi.EnvironmentVariables['CLAUDE_MONITOR_SWITCH_TASK_LOG'] = ($Home_ + '.tasklog')
         foreach ($k in $Env.Keys) { $psi.EnvironmentVariables[$k] = $Env[$k] }
         $p = [Diagnostics.Process]::Start($psi)
         $p.StandardInput.Close()
@@ -36,6 +38,7 @@ BeforeAll {
         param($E)
         Invoke-Installer 'uninstall.ps1' $E.Home @('-ConfigDir', ('"' + $E.Cfg + '"'))
     }
+    function script:Task-Log { param($E) $f = $E.Home + '.tasklog'; if (Test-Path $f) { @(Get-Content $f) } else { @() } }
     function script:Read-Json { param($Path) Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json }
     # Re-runs install.ps1 with only the given arguments (update mode: values come from config.json).
     function script:Update {
@@ -391,5 +394,134 @@ Describe 'uninstall.ps1' {
         $s.model | Should -Be 'opus'
         $s.PSObject.Properties['statusLine'] | Should -BeNullOrEmpty
         $s.PSObject.Properties['hooks'] | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'switch task' {
+    It 'install copies the switch files and registers the task once with the vbs path' {
+        $e = New-Env
+        (Install $e).Code | Should -Be 0
+        foreach ($f in 'switch.ps1', 'switch-launch.vbs', 'Switch.psm1') { Test-Path (Join-Path $e.Home $f) | Should -BeTrue }
+        Task-Log $e | Should -Be @('register ' + (Join-Path $e.Home 'switch-launch.vbs'))
+        $r = Install $e
+        $r.Out | Should -Match 'Scheduled task skipped \(test log mode\)\.'
+        $r.Out | Should -Not -Match 'Registered the scheduled task'
+    }
+    It 'update mode registers the task again' {
+        $e = New-Env
+        (Install $e).Code | Should -Be 0
+        (Update $e @('-ConfigDir', ('"' + $e.Cfg + '"'))).Code | Should -Be 0
+        @(Task-Log $e).Count | Should -Be 2
+    }
+    It 'a failing task registration warns, still makes the test call and exits 0' {
+        $e = New-Env
+        # A folder as the task log path makes Register-SwitchTask throw.
+        $bad = Join-Path $TestDrive ('tasklog-dir-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory $bad -Force | Out-Null
+        $r = Invoke-Installer 'install.ps1' $e.Home @('-SupabaseUrl', 'http://127.0.0.1:9', '-AnonKey', 'anon', '-DeviceToken', 'cam_tok', '-ConfigDir', ('"' + $e.Cfg + '"'), '-Silent') -Env @{ CLAUDE_MONITOR_SWITCH_TASK_LOG = $bad }
+        $r.Code | Should -Be 0
+        ($r.Out + $r.Err) | Should -Match 'Warning: could not create the switch task \(switching will not work on this PC\): \S'
+        ($r.Out + $r.Err) | Should -Match 'Test call failed'
+        ($r.Out + $r.Err) | Should -Not -Match 'Install failed'
+        (Read-Json $e.Settings).statusLine.refreshInterval | Should -Be 300
+    }
+    It '-SkipSwitchTask copies the files but does not register' {
+        $e = New-Env
+        (Install $e @('-SkipSwitchTask')).Code | Should -Be 0
+        Test-Path (Join-Path $e.Home 'switch.ps1') | Should -BeTrue
+        Task-Log $e | Should -BeNullOrEmpty
+    }
+    It 'update without -ConfigDir ignores account folders the runner registered' {
+        $e = New-Env
+        $prof = New-Profile
+        (Invoke-Installer 'install.ps1' $e.Home @('-SupabaseUrl', 'http://127.0.0.1:9', '-AnonKey', 'anon', '-DeviceToken', 'cam_tok', '-ConfigDir', ('"' + $e.Cfg + '"'), '-Silent', '-SkipTestCall') -Env @{ USERPROFILE = $prof }).Code | Should -Be 0
+        $acct = Join-Path (Join-Path $prof '.claude-accounts') 'aiagent7'
+        $cfgFile = Join-Path $e.Home 'config.json'
+        $c = Read-Json $cfgFile
+        $c.config_dirs | Add-Member -NotePropertyName 'k' -NotePropertyValue ([pscustomobject]@{ config_dir = $acct }) -Force
+        [IO.File]::WriteAllText($cfgFile, ($c | ConvertTo-Json -Depth 10))
+        $r = Update $e -Env @{ USERPROFILE = $prof }
+        $r.Code | Should -Be 0
+        $r.Err | Should -BeNullOrEmpty
+        @((Read-Json $cfgFile).config_dirs.PSObject.Properties).Count | Should -Be 2
+    }
+    It 'uninstall unregisters the task, drops account folder entries and keeps .claude-accounts' {
+        $e = New-Env
+        $prof = New-Profile
+        (Invoke-Installer 'install.ps1' $e.Home @('-SupabaseUrl', 'http://127.0.0.1:9', '-AnonKey', 'anon', '-DeviceToken', 'cam_tok', '-ConfigDir', ('"' + $e.Cfg + '"'), '-Silent', '-SkipTestCall') -Env @{ USERPROFILE = $prof }).Code | Should -Be 0
+        $acct = Join-Path (Join-Path $prof '.claude-accounts') 'aiagent7'
+        New-Item -ItemType Directory $acct -Force | Out-Null
+        'keep' | Set-Content (Join-Path $acct 'marker.txt')
+        $cfgFile = Join-Path $e.Home 'config.json'
+        $c = Read-Json $cfgFile
+        $c.config_dirs | Add-Member -NotePropertyName 'k' -NotePropertyValue ([pscustomobject]@{ config_dir = $acct }) -Force
+        [IO.File]::WriteAllText($cfgFile, ($c | ConvertTo-Json -Depth 10))
+        $r = Invoke-Installer 'uninstall.ps1' $e.Home @('-ConfigDir', ('"' + $e.Cfg + '"')) -Env @{ USERPROFILE = $prof }
+        $r.Code | Should -Be 0
+        Task-Log $e | Should -Contain 'unregister'
+        $r.Out | Should -Match 'Scheduled task skipped \(test log mode\)\.'
+        $r.Out | Should -Not -Match 'Removed the scheduled task'
+        Test-Path $e.Home | Should -BeFalse
+        Test-Path (Join-Path $acct 'marker.txt') | Should -BeTrue
+    }
+    It 'uninstalling one of two normal folders keeps the account folder entries' {
+        $a = New-Env
+        $b = [pscustomobject]@{ Home = $a.Home; Cfg = (Join-Path (Split-Path $a.Cfg) 'claude-b'); Settings = $null }
+        New-Item -ItemType Directory $b.Cfg | Out-Null
+        $prof = New-Profile
+        foreach ($x in $a, $b) {
+            (Invoke-Installer 'install.ps1' $x.Home @('-SupabaseUrl', 'http://127.0.0.1:9', '-AnonKey', 'anon', '-DeviceToken', 'cam_tok', '-ConfigDir', ('"' + $x.Cfg + '"'), '-Silent', '-SkipTestCall') -Env @{ USERPROFILE = $prof }).Code | Should -Be 0
+        }
+        $acct = Join-Path (Join-Path $prof '.claude-accounts') 'aiagent7'
+        $cfgFile = Join-Path $a.Home 'config.json'
+        $c = Read-Json $cfgFile
+        $c.config_dirs | Add-Member -NotePropertyName 'k' -NotePropertyValue ([pscustomobject]@{ config_dir = $acct }) -Force
+        [IO.File]::WriteAllText($cfgFile, ($c | ConvertTo-Json -Depth 10))
+        (Invoke-Installer 'uninstall.ps1' $a.Home @('-ConfigDir', ('"' + $a.Cfg + '"')) -Env @{ USERPROFILE = $prof }).Code | Should -Be 0
+        $left = @((Read-Json $cfgFile).config_dirs.PSObject.Properties | ForEach-Object { $_.Value.config_dir })
+        $left | Should -Contain $acct
+        $left | Should -Contain $b.Cfg
+        $left.Count | Should -Be 2
+        (Read-Json $cfgFile).config_dir | Should -Be $b.Cfg
+        (Invoke-Installer 'uninstall.ps1' $a.Home @('-ConfigDir', ('"' + $b.Cfg + '"')) -Env @{ USERPROFILE = $prof }).Code | Should -Be 0
+        Test-Path $a.Home | Should -BeFalse
+        Task-Log $a | Should -Contain 'unregister'
+    }
+    It 'uninstalling one of two normal folders keeps the task' {
+        $a = New-Env
+        $b = [pscustomobject]@{ Home = $a.Home; Cfg = (Join-Path (Split-Path $a.Cfg) 'claude-b'); Settings = $null }
+        New-Item -ItemType Directory $b.Cfg | Out-Null
+        (Install $a).Code | Should -Be 0
+        (Install $b).Code | Should -Be 0
+        (Uninstall $a).Code | Should -Be 0
+        Task-Log $a | Should -Not -Contain 'unregister'
+        (Uninstall $b).Code | Should -Be 0
+        Task-Log $a | Should -Contain 'unregister'
+    }
+}
+
+Describe 'Register-SwitchTask' {
+    BeforeAll { . (Join-Path $script:reporter 'SettingsHelpers.ps1') }
+    It 'builds a per-user interactive task that runs every minute and does not touch Task Scheduler in the test' {
+        $env:CLAUDE_MONITOR_SWITCH_TASK_LOG = $null
+        $script:calls = [System.Collections.Generic.List[string]]::new()
+        Mock Register-ScheduledTask { $script:calls.Add('register') }
+        Mock Start-ScheduledTask { $script:calls.Add('start:' + $TaskName) }
+        Register-SwitchTask 'C:\h\switch-launch.vbs'
+        Should -Invoke Register-ScheduledTask -Times 1 -Exactly -ParameterFilter {
+            $TaskName -eq 'ClaudeMonitor switch' -and $Force -and
+            $Action.Execute -eq 'wscript.exe' -and $Action.Arguments -eq '"C:\h\switch-launch.vbs"' -and
+            @($Trigger).Count -eq 2 -and
+            # One repeating trigger (a time trigger repeating every minute, indefinitely): one run a minute.
+            @($Trigger | Where-Object { $_.Repetition.Interval }).Count -eq 1 -and
+            @($Trigger | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskTimeTrigger' -and $_.Repetition.Interval -eq 'PT1M' -and [string]::IsNullOrEmpty($_.Repetition.Duration) }).Count -eq 1 -and
+            # The logon trigger only ensures a run at logon.
+            @($Trigger | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' -and [string]::IsNullOrEmpty($_.Repetition.Interval) }).Count -eq 1 -and
+            $Principal.LogonType -eq 'Interactive' -and
+            $Settings.MultipleInstances -eq 'IgnoreNew' -and $Settings.DisallowStartIfOnBatteries -eq $false -and
+            $Settings.StopIfGoingOnBatteries -eq $false -and $Settings.ExecutionTimeLimit -eq 'PT10M'
+        }
+        # Started right away (the logon trigger alone would wait for the next logon), after registering.
+        $script:calls | Should -Be @('register', 'start:ClaudeMonitor switch')
     }
 }

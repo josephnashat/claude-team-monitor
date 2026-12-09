@@ -46,6 +46,11 @@ try {
     }
 
     $sid = [string]$payload.session.id
+    if ($sid) {
+        # An account switch is about to replace this window: tell the developer.
+        $notice = Get-SessionNotice -SessionId $sid -ConfigDir $cfgDir
+        if ($notice) { $text = $notice }
+    }
     if ($cfg -and $sid -and (Test-ShouldSend -SessionId $sid -Payload $payload)) {
         Add-ReportToOutbox -Payload $payload
     }

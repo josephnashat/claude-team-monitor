@@ -4,10 +4,11 @@ param(
     [string]$DeviceToken,
     [string]$ConfigDir,
     [switch]$Silent,
-    [switch]$SkipTestCall
+    [switch]$SkipTestCall,
+    [switch]$SkipSwitchTask
 )
 # User-level installer: copies the reporter to its home and wires it into Claude Code's settings.json.
-# No service, scheduled task or admin rights; settings.json is merged, never replaced.
+# No service or admin rights (one per-user scheduled task runs the account-switch runner); settings.json is merged, never replaced.
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'SettingsHelpers.ps1')
 Import-Module (Join-Path $PSScriptRoot 'ClaudeMonitor.psm1') -Force
@@ -61,7 +62,7 @@ try {
 
     $savedDirs = Get-ConfigDirEntries $saved
     if ([string]::IsNullOrWhiteSpace($ConfigDir)) {
-        $known = @($savedDirs.Values | ForEach-Object { $_.config_dir } | Where-Object { $_ })
+        $known = @($savedDirs.Values | ForEach-Object { $_.config_dir } | Where-Object { $_ -and -not (Test-AccountFolder $_) })
         if ($known.Count -gt 1) {
             throw ("The reporter is installed in several Claude config folders on this computer: " + ($known -join '; ') +
                 '. Run the command again with -ConfigDir "<folder>" for each folder you want to update. Nothing was changed.')
@@ -81,7 +82,7 @@ try {
     # 1. Copy scripts.
     New-Item -ItemType Directory -Path $reporterHome -Force | Out-Null
     if ((Resolve-Path -LiteralPath $PSScriptRoot).Path -ne (Resolve-Path -LiteralPath $reporterHome).Path) {
-        foreach ($f in 'ClaudeMonitor.psm1', 'statusline.ps1', 'hook.ps1', 'send.ps1', 'notify.ps1', 'uninstall.ps1', 'SettingsHelpers.ps1') {
+        foreach ($f in 'ClaudeMonitor.psm1', 'statusline.ps1', 'hook.ps1', 'send.ps1', 'notify.ps1', 'uninstall.ps1', 'SettingsHelpers.ps1', 'switch.ps1', 'switch-launch.vbs', 'Switch.psm1') {
             Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination (Join-Path $reporterHome $f) -Force
         }
     }
@@ -152,7 +153,19 @@ try {
     Write-Host "Installed to $reporterHome; Claude Code settings updated at $settingsPath."
     if ($previous) { Write-Host "Your existing status line is kept and chained: $previous" }
 
-    # 5. Test call (synchronous, same payload + send path as the hooks).
+    # 5. The per-user task that runs the switch runner every minute (replaces an existing one).
+    # A failure here does not abort the install: the reporter works without it, only switching does not.
+    if (-not $SkipSwitchTask) {
+        try {
+            Register-SwitchTask (Join-Path $reporterHome 'switch-launch.vbs')
+            if (Test-SwitchTaskLogMode) { Write-Host 'Scheduled task skipped (test log mode).' }
+            else { Write-Host 'Registered and started the scheduled task "ClaudeMonitor switch".' }
+        } catch {
+            Write-Host "Warning: could not create the switch task (switching will not work on this PC): $($_.Exception.Message)"
+        }
+    }
+
+    # 6. Test call (synchronous, same payload + send path as the hooks).
     if (-not $SkipTestCall) {
         try {
             $payload = New-ReportPayload -Event 'session_start' -HookInput ([pscustomobject]@{ session_id = ('install-test-' + [guid]::NewGuid().ToString('N')); cwd = $reporterHome }) -Account (Get-ClaudeAccount -ConfigDir $ConfigDir) -Device (Get-DeviceContext)

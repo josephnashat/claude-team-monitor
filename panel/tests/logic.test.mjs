@@ -1,7 +1,7 @@
 process.env.TZ = 'UTC';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult } from '../js/logic.js';
+import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, switchable, stuckGroups, optionGroups, switchStatusText, movedAway } from '../js/logic.js';
 
 const now = new Date('2026-12-08T12:00:00Z');
 const minAgo = (m) => new Date(now.getTime() - m * 60000).toISOString();
@@ -242,4 +242,102 @@ test('optionalResult: a rejected query becomes { data: null, error }, a result p
   assert.deepEqual(await optionalResult(Promise.resolve(ok), 1000), ok);
   // Supabase query builders are thenables, not promises.
   assert.deepEqual(await optionalResult({ then: (res) => res(ok) }, 1000), ok);
+});
+
+const dev = (extra = {}) => ({ id: 1, name: 'PC', reporter_version: '1.1.0', revoked_at: null, ...extra });
+const ssn = (extra = {}) => ({ id: 10, device_id: 1, account_id: 5, state: 'limited', last_working_at: null, ended_at: null, ...extra });
+const hoursAgo = (h) => new Date(now.getTime() - h * 3600000).toISOString();
+
+test('switchable: needs reporter >= 1.1.0, a live device, and a session that is not ended or working', () => {
+  assert.equal(switchable(ssn(), dev(), now, 3), true);
+  assert.equal(switchable(ssn(), dev({ reporter_version: '1.0.0' }), now, 3), false);
+  assert.equal(switchable(ssn(), dev({ reporter_version: '1.2.0' }), now, 3), true);
+  assert.equal(switchable(ssn(), dev({ reporter_version: null }), now, 3), false);
+  assert.equal(switchable(ssn(), dev({ revoked_at: minAgo(5) }), now, 3), false);
+  assert.equal(switchable(ssn(), undefined, now, 3), false);
+  assert.equal(switchable(ssn({ state: 'ended' }), dev(), now, 3), false);
+  assert.equal(switchable(ssn({ ended_at: minAgo(1) }), dev(), now, 3), false);
+  assert.equal(switchable(ssn({ state: 'idle' }), dev(), now, 3), true);
+});
+
+test('switchable: working is blocked only while fresh (within 2 x idle hours)', () => {
+  assert.equal(switchable(ssn({ state: 'working', last_working_at: minAgo(10) }), dev(), now, 3), false);
+  assert.equal(switchable(ssn({ state: 'working', last_working_at: hoursAgo(1) }), dev(), now, 3), false);
+  assert.equal(switchable(ssn({ state: 'working', last_working_at: hoursAgo(7) }), dev(), now, 3), true);
+  assert.equal(switchable(ssn({ state: 'working', last_working_at: hoursAgo(5) }), dev(), now, 3), false);
+  assert.equal(switchable(ssn({ state: 'working', last_working_at: hoursAgo(5) }), dev(), now, 2), true);
+});
+
+test('stuckGroups: one group per device and account with at least two switchable sessions', () => {
+  const devices = [dev(), dev({ id: 2, name: 'Old', reporter_version: '1.0.0' })];
+  const sessions = [
+    ssn({ id: 1 }), ssn({ id: 2, state: 'idle' }), ssn({ id: 3, state: 'ended' }),
+    ssn({ id: 4, account_id: 6 }),
+    ssn({ id: 5, device_id: 2 }), ssn({ id: 6, device_id: 2 }),
+    ssn({ id: 7, state: 'working', last_working_at: minAgo(1) }),
+  ];
+  assert.deepEqual(stuckGroups(sessions, devices, now, 3), [{ device_id: 1, account_id: 5, session_ids: [1, 2] }]);
+  assert.deepEqual(stuckGroups([], devices, now, 3), []);
+  assert.deepEqual(stuckGroups(null, null, now, 3), []);
+});
+
+test('optionGroups: splits by group and keeps server order', () => {
+  const o = (id, group) => ({ id, group });
+  const out = optionGroups({ accounts: [o(1, 'unavailable'), o(2, 'ready'), o(3, 'sign_in'), o(4, 'ready')] });
+  assert.deepEqual(out.ready.map((a) => a.id), [2, 4]);
+  assert.deepEqual(out.sign_in.map((a) => a.id), [3]);
+  assert.deepEqual(out.unavailable.map((a) => a.id), [1]);
+  assert.deepEqual(optionGroups(null), { ready: [], sign_in: [], unavailable: [] });
+});
+
+test('switchStatusText(req, label): one text per status', () => {
+  const t = (status, extra = {}) => switchStatusText({ status, ...extra }, 'Acme');
+  assert.equal(t('pending'), 'Waiting for the PC…');
+  assert.equal(t('picked_up'), 'PC is switching…');
+  assert.equal(t('started'), 'Started on Acme');
+  assert.equal(t('needs_sign_in'), 'Waiting for sign-in to Acme');
+  assert.equal(t('done'), 'Running on Acme');
+  assert.equal(t('failed', { reason: 'no_cwd' }), 'Failed: no_cwd');
+  assert.equal(t('failed'), 'Failed: unknown');
+  assert.equal(t('failed', { reason: null }), 'Failed: unknown');
+  assert.equal(t('wrong_account'), 'Signed in to another account');
+  assert.equal(t('expired'), 'Expired');
+  assert.equal(t('cancelled'), 'Cancelled');
+  assert.equal(t('mystery'), 'mystery');
+});
+
+test('movedAway: a row whose session now runs under another account is not switchable', () => {
+  const sid = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const oldRow = ssn({ id: 1, session_id: sid, account_id: 5, last_seen_at: minAgo(60) });
+  const newRow = ssn({ id: 2, session_id: sid, account_id: 6, last_seen_at: minAgo(1) });
+  const otherPc = ssn({ id: 3, session_id: sid, account_id: 7, device_id: 2, last_seen_at: minAgo(0) });
+  const sameAcct = ssn({ id: 4, session_id: sid, account_id: 5, last_seen_at: minAgo(0) });
+  // A newer row for the same PC and session under another account.
+  assert.equal(movedAway(oldRow, [oldRow, newRow]), true);
+  assert.equal(movedAway(newRow, [oldRow, newRow]), false);
+  assert.equal(movedAway(oldRow, [oldRow]), false);
+  assert.equal(movedAway(oldRow, [oldRow, otherPc]), false);
+  assert.equal(movedAway(oldRow, [oldRow, sameAcct]), false);
+  assert.equal(movedAway(oldRow, null), false);
+  // The latest request for the session is done to another account.
+  const req = (extra) => ({ device_id: 1, session_id: sid, status: 'done', to_account: 6, ...extra });
+  assert.equal(movedAway(oldRow, [oldRow], req()), true);
+  assert.equal(movedAway(newRow, [newRow], req()), false);
+  assert.equal(movedAway(oldRow, [oldRow], req({ status: 'started' })), false);
+  assert.equal(movedAway(oldRow, [oldRow], req({ status: 'failed' })), false);
+  assert.equal(movedAway(oldRow, [oldRow], undefined), false);
+  assert.equal(movedAway(undefined, [oldRow]), false);
+});
+
+test('stuckGroups: leaves out sessions that moved to another account', () => {
+  const sid = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const sessions = [
+    ssn({ id: 1, session_id: sid, last_seen_at: minAgo(60) }),
+    ssn({ id: 2, session_id: 'b', last_seen_at: minAgo(5) }),
+    ssn({ id: 3, session_id: 'c', last_seen_at: minAgo(5) }),
+    ssn({ id: 9, session_id: sid, account_id: 6, last_seen_at: minAgo(1) }),
+  ];
+  assert.deepEqual(stuckGroups(sessions, [dev()], now, 3), [{ device_id: 1, account_id: 5, session_ids: [2, 3] }]);
+  const done = { device_id: 1, session_id: 'b', status: 'done', to_account: 6 };
+  assert.deepEqual(stuckGroups(sessions, [dev()], now, 3, (s) => (s.session_id === 'b' ? done : undefined)), []);
 });

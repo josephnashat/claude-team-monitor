@@ -2,7 +2,7 @@ import { db } from './db.js';
 import { h } from './dom.js';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import { withTimeout, onStop, stopPage, check, fmtDate } from './page.js';
-import { ago } from './logic.js';
+import { ago, optionalResult } from './logic.js';
 
 // Run an async action, showing its outcome in a status element.
 async function act(status, fn, okText, btn) {
@@ -117,9 +117,9 @@ function copyButton(area, status) {
 // ---- Install the reporter (static: links and steps, no data) ----
 const REPO_URL = 'https://github.com/josephnashat/claude-team-monitor';
 const ZIP_URL = `${REPO_URL}/archive/refs/heads/main.zip`;
-const UPDATE_COMMAND = 'powershell -ExecutionPolicy Bypass -File install.ps1';
+export const UPDATE_COMMAND = 'powershell -ExecutionPolicy Bypass -File install.ps1';
 
-function commandBox(label, text) {
+export function commandBox(label, text) {
   const area = h('textarea', { readonly: true, rows: 2, 'aria-label': label }, text);
   const status = h('small', { role: 'status' });
   return h('div', null, area, h('div', { class: 'actions' }, copyButton(area, status), status));
@@ -143,7 +143,7 @@ function installSection() {
       h('li', null, 'Run this command. It reuses the saved settings, so no device token is needed:'),
       ),
     commandBox('Update command', UPDATE_COMMAND),
-    h('p', { class: 'muted' }, 'If that computer was installed with -ConfigDir, add -ConfigDir "<folder>". Then restart Claude Code.'));
+    h('p', { class: 'muted' }, 'If that computer was installed with -ConfigDir, add -ConfigDir "<folder>". Then restart Claude Code. Updating to reporter 1.1.0 also turns on account switching for that computer.'));
 }
 
 let issued = null; // plain token; held in memory only while this page is open
@@ -168,7 +168,23 @@ function devicesSection() {
   const status = h('small', { role: 'status' });
   onStop(() => { issued = null; });
   const el = section('Devices',
-    async () => { const r = await db.from('devices').select('*').order('name'); check(r); return r.data; },
+    async () => {
+      const [r, logins, accounts] = await Promise.all([
+        db.from('devices').select('*').order('name'),
+        optionalResult(db.from('device_logins').select('device_id, account_id, signed_in, ends_at'), 8000),
+        optionalResult(db.from('accounts').select('id, label'), 8000),
+      ]);
+      check(r);
+      // Logins are extra detail: if they fail or are slow, the device list still shows.
+      const ok = !logins.error && !accounts.error;
+      const labels = new Map(ok ? accounts.data.map((a) => [a.id, a.label]) : []);
+      const loginsBy = new Map();
+      for (const l of ok ? logins.data : []) {
+        if (!loginsBy.has(l.device_id)) loginsBy.set(l.device_id, []);
+        loginsBy.get(l.device_id).push({ ...l, label: labels.get(l.account_id) || '?' });
+      }
+      return r.data.map((v) => ({ ...v, logins: ok ? loginsBy.get(v.id) || [] : null }));
+    },
     (devices, refresh) => {
       const now = new Date();
       const create = h('form', { class: 'row-form', onsubmit: async (e) => {
@@ -197,6 +213,17 @@ function devicesSection() {
   return el;
 }
 
+const shortDay = (ts) => new Date(ts).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+
+// "Signed in here: aiagent1, aiagent7 (ends 8 Jan)" from device_logins; null when nothing is known.
+function signedInText(v, now) {
+  if (!v.logins) return null;
+  const live = v.logins.filter((l) => l.signed_in && (!l.ends_at || new Date(l.ends_at) > now))
+    .sort((a, b) => a.label.localeCompare(b.label));
+  if (live.length === 0) return v.logins_reported_at ? 'Signed in here: none yet' : null;
+  return `Signed in here: ${live.map((l) => (l.ends_at ? `${l.label} (ends ${shortDay(l.ends_at)})` : l.label)).join(', ')}`;
+}
+
 function deviceRow(v, now, refresh) {
   const cell = h('td', { 'data-label': 'Action' });
   const status = h('small', { role: 'status' });
@@ -209,10 +236,11 @@ function deviceRow(v, now, refresh) {
       ' ', h('button', { type: 'button', class: 'link', onclick: showButton }, 'Cancel'), status);
   };
   const showButton = () => cell.replaceChildren(h('button', { type: 'button', onclick: askConfirm }, 'Revoke'), status);
+  const signedIn = v.revoked_at ? null : signedInText(v, now);
   if (v.revoked_at) cell.append(h('span', { class: 'muted' }, `revoked ${ago(v.revoked_at, now)}`));
   else showButton();
   return h('tr', null,
-    h('td', { 'data-label': 'Device' }, h('strong', null, v.name)),
+    h('td', { 'data-label': 'Device' }, h('strong', null, v.name), signedIn ? h('small', null, signedIn) : null),
     h('td', { 'data-label': 'Reporter' }, v.reporter_version || '-'),
     h('td', { 'data-label': 'Last seen' }, v.last_seen_at ? fmtDate(v.last_seen_at) : 'never'),
     cell);
