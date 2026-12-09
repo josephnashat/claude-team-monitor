@@ -34,5 +34,5 @@ grant execute on all functions in schema tests to anon, authenticated;
 -- Start every test file from empty data (rolled back with the test transaction),
 -- so the local dev seed does not interfere.
 truncate public.accounts, public.devices, public.sessions, public.account_status,
-  public.limit_samples, public.limit_events, public.assignment_log, public.alerts, public.admins, public.activity
+  public.limit_samples, public.limit_events, public.assignment_log, public.alerts, public.admins, public.activity, public.warning_dismissals
   restart identity cascade;
