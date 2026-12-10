@@ -38,6 +38,14 @@ Describe 'Get-ClaudeAccount' {
         '{"foo":1}' | Set-Content (Join-Path $dir '.claude.json')
         Get-ClaudeAccount -ConfigDir $dir | Should -BeNullOrEmpty
     }
+    It 'reads the account when project keys differ only in case' {
+        $dir = Join-Path $TestDrive 'cfg3'
+        New-Item -ItemType Directory $dir | Out-Null
+        '{"projects":{"F:/Proj/Media":{"a":1},"f:/Proj/Media":{"a":2}},"oauthAccount":{"emailAddress":"c@d.com","accountUuid":"u-3"}}' | Set-Content (Join-Path $dir '.claude.json')
+        $a = Get-ClaudeAccount -ConfigDir $dir
+        $a.email | Should -Be 'c@d.com'
+        $a.uuid | Should -Be 'u-3'
+    }
     It 'returns null when the file is missing' {
         Get-ClaudeAccount -ConfigDir (Join-Path $TestDrive 'nope') | Should -BeNullOrEmpty
     }

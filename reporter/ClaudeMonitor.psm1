@@ -54,10 +54,18 @@ function Get-ClaudeAccount {
             $file = Join-Path $ConfigDir '.claude.json'
         }
         if (-not (Test-Path -LiteralPath $file)) { return $null }
-        $j = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
-        $email = Get-Prop $j @('oauthAccount', 'emailAddress')
-        $uuid = Get-Prop $j @('oauthAccount', 'accountUuid')
-        if ($null -eq (Get-Prop $j @('oauthAccount'))) { return $null }
+        # JavaScriptSerializer, not ConvertFrom-Json: Windows PowerShell 5.1's ConvertFrom-Json fails
+        # on .claude.json files whose project keys differ only in case (e.g. 'F:/x' and 'f:/x').
+        Add-Type -AssemblyName System.Web.Extensions
+        $js = New-Object Web.Script.Serialization.JavaScriptSerializer
+        $js.MaxJsonLength = [int]::MaxValue
+        $js.RecursionLimit = 1000
+        $j = $js.DeserializeObject([IO.File]::ReadAllText($file, [Text.Encoding]::UTF8))
+        if (-not ($j -is [Collections.IDictionary]) -or -not $j.ContainsKey('oauthAccount')) { return $null }
+        $oa = $j['oauthAccount']
+        if (-not ($oa -is [Collections.IDictionary])) { return $null }
+        $email = if ($oa.ContainsKey('emailAddress')) { $oa['emailAddress'] } else { $null }
+        $uuid = if ($oa.ContainsKey('accountUuid')) { $oa['accountUuid'] } else { $null }
         return @{ email = (ConvertTo-Str $email); uuid = (ConvertTo-Str $uuid) }
     } catch {
         return $null
