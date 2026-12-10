@@ -19,6 +19,9 @@ try {
         Add-Type -AssemblyName System.Windows.Forms
         Add-Type -AssemblyName System.Drawing
         [Windows.Forms.Application]::EnableVisualStyles()
+        # The poll starts this script with -WindowStyle Hidden; Windows applies that to the first
+        # window the process shows, so the form must show itself again explicitly (see Add_Shown).
+        Add-Type -Namespace ClaudeMonitorUi -Name Native -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr hWnd, int nCmdShow);'
     } catch {
         # No UI available: hide this message for 30 minutes instead of restarting every minute.
         try { Save-MessageLater -Id $Id -Now ([datetime]::UtcNow) } catch { }
@@ -194,7 +197,9 @@ try {
     }.GetNewClosure())
 
     $form.Add_Shown({
-        Show-SwitchToast -Title 'Message from Joe' -Body 'Open the window to read it.'
+        # SW_SHOWNOACTIVATE (4): visible and on top (TopMost) without taking the keyboard focus.
+        try { $null = [ClaudeMonitorUi.Native]::ShowWindow($form.Handle, 4) } catch { }
+        Show-SwitchToast -Title 'Message from Joe' -Body 'A message window is open on your screen.'
         try { $null = Send-MessageSeen -Id $Id } catch { }
     }.GetNewClosure())
 

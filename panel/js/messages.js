@@ -130,7 +130,7 @@ export function renderMessages(main) {
     main.replaceChildren(
       h('h1', null, 'Messages', h('button', { type: 'button', class: 'link', onclick: reload }, 'Refresh')),
       h('p', { class: 'muted' }, `The last ${THREAD_DAYS} days. A developer sees your message in a small window on their PC. Messages never use any Claude usage.`),
-      d.devices.length === 0 ? h('p', { class: 'muted' }, 'No devices.') : d.devices.map((dev) => deviceCard(dev, d, reload)));
+      ...(d.devices.length === 0 ? [h('p', { class: 'muted' }, 'No devices.')] : d.devices.map((dev) => deviceCard(dev, d, reload))));
   });
 }
 
@@ -166,8 +166,9 @@ export function openMessageDialog({ deviceId, deviceName, sessionId = null, titl
     const reason = messageBlockReason(data);
     if (reason) { body.replaceChildren(h('p', { class: 'error' }, reason)); return; }
     const sent = h('p', { class: 'muted', role: 'status' });
+    // replaceChildren (unlike h) turns null and arrays into text, so pass only nodes.
     body.replaceChildren(
-      title ? h('p', null, `About: ${title}`) : null,
+      ...(title ? [h('p', null, `About: ${title}`)] : []),
       sendBox({
         send: sendMessage({ deviceId, sessionId }),
         initialText: title ? `About: ${title}\n` : '',
