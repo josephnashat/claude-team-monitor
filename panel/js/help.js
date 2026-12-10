@@ -47,11 +47,11 @@ function sessionTableHelp() {
 
 function publishHelp() {
   return card('Publish a reporter update',
-    h('p', null, 'PCs only install updates you approve. Pushing code to every PC needs both GitHub and this dashboard, so a stolen password for just one of them is not enough.'),
+    h('p', null, 'PCs only install a version that has been published, and they check its SHA-256 fingerprint before installing. Publishing needs GitHub plus either this dashboard or the database login on the PC with the code.'),
     h('ol', null,
-      h('li', null, 'On the PC with the code, run ', code('tools/release-reporter.ps1 -Version x.y.z'), '. It checks the version, tags and pushes it, then prints Version and SHA-256.'),
-      h('li', null, 'Go to Setup, then Reporter updates. Paste both and press Publish.'),
-      h('li', null, 'Within about a minute the PCs update. Telegram says ⬆️ updated or ⚠️ failed.')),
+      h('li', null, 'On the PC with the code, Claude runs ', code('tools/release-reporter.ps1 -Version x.y.z'), '. It checks the version, tags and pushes it, then publishes the version and SHA-256 by itself.'),
+      h('li', null, 'Setup, Reporter updates shows the latest published version and SHA-256. To publish by hand, open "Publish a version by hand" there.'),
+      h('li', null, 'Within about a minute the PCs update. Telegram says ⬆️ updated or ⚠️ failed. Setup, PC commands has commands to check a PC that does not update.')),
     h('p', { class: 'muted' }, 'Every PC needs one manual update to 1.2.0 first (the update command above). After that, updates arrive by themselves.'));
 }
 

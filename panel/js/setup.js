@@ -297,13 +297,41 @@ function releaseSection() {
           ? h('span', { class: 'badge outdated' }, 'Update the reporter') : 'up to date')))));
     return [
       release
-        ? h('p', null, h('strong', null, `Published: ${release.version}`), ` (${fmtDate(release.published_at)})`)
+        ? h('div', null,
+          h('p', null, h('strong', null, `Latest published version: ${release.version}`), ` (published ${fmtDate(release.published_at)})`),
+          commandBox('Published SHA-256', release.sha256))
         : h('p', { class: 'muted' }, `Nothing published yet (devices are compared with ${FALLBACK_REPORTER_VERSION}).`),
-      h('p', null, '1. Run tools/release-reporter.ps1 -Version x.y.z on the PC with the code.'),
-      h('p', null, '2. Paste the version and SHA-256 here.'),
-      form, list,
+      h('p', { class: 'muted' }, 'New versions are published automatically when Claude releases them (tools/release-reporter.ps1). PCs update themselves within a minute or two of their next check.'),
+      list,
+      h('details', null, h('summary', null, 'Publish a version by hand'), form),
     ];
   });
+}
+
+// ---- PC commands (static: what to paste into PowerShell on a developer's PC) ----
+const PC_COMMANDS = [
+  ['Check the background check', 'Shows whether the once-a-minute check (updates and messages) is ready, when it last ran, and its result (0 means OK). Changes nothing.',
+    "Get-ScheduledTask 'ClaudeMonitor switch' | Select-Object State; Get-ScheduledTaskInfo 'ClaudeMonitor switch' | Select-Object LastRunTime, LastTaskResult, NextRunTime"],
+  ['Restart the background check', 'Runs the check now. Use it when a PC stops updating or does not get messages.',
+    "Start-ScheduledTask 'ClaudeMonitor switch'"],
+  ['Show the latest log lines', 'The last 20 lines of the reporter log: sends, updates, messages and errors. Message text is never logged.',
+    'Get-Content "$env:LOCALAPPDATA\\ClaudeMonitor\\reporter.log" -Tail 20'],
+  ['Show the installed version', 'The reporter version installed on this PC. Changes nothing.',
+    'Select-String -Path "$env:LOCALAPPDATA\\ClaudeMonitor\\ClaudeMonitor.psm1" -Pattern "ReporterVersion = " | Select-Object -First 1 -ExpandProperty Line'],
+  ['Open the reporter folder', 'Opens the folder where the reporter is installed, in File Explorer.',
+    'explorer "$env:LOCALAPPDATA\\ClaudeMonitor"'],
+  ['Reinstall or update by hand', 'Run inside the unzipped reporter folder (see "Install the reporter" above). Reuses the saved settings and recreates the background check if it is missing.',
+    UPDATE_COMMAND],
+  ['Uninstall', 'Removes the reporter and its hooks from this PC and restores the previous status line. Also revoke the device here.',
+    'powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\\ClaudeMonitor\\uninstall.ps1"'],
+];
+
+function pcCommandsSection() {
+  return h('section', { class: 'card setup' },
+    h('h2', null, 'PC commands'),
+    h('p', { class: 'muted' }, 'On the PC: open the Start menu, type PowerShell, open it, paste a command and press Enter. Send Joe or Claude what it prints if something looks wrong.'),
+    ...PC_COMMANDS.map(([title, what, cmd]) => h('div', null,
+      h('h3', null, title), h('p', null, what), commandBox(title, cmd))));
 }
 
 // ---- Settings (Alerts, Housekeeping) ----
@@ -389,5 +417,5 @@ function housekeepingSection() {
 
 export function renderSetup(main) {
   stopPage();
-  main.replaceChildren(h('h1', null, 'Setup'), installSection(), accountsSection(), devicesSection(), releaseSection(), alertsSection(), housekeepingSection());
+  main.replaceChildren(h('h1', null, 'Setup'), installSection(), accountsSection(), devicesSection(), releaseSection(), pcCommandsSection(), alertsSection(), housekeepingSection());
 }
