@@ -260,8 +260,8 @@ export function messageState(m) {
 const STATE_TEXT = { cancelled: 'Cancelled', expired: 'Expired', done: 'Done', replied: 'Replied', seen: 'Seen', sent: 'Sent' };
 export const messageStateText = (state) => STATE_TEXT[state] || String(state ?? '');
 
-// A message is open (can still be cancelled) until it is cancelled, expired or done.
-export const messageOpen = (m) => !m.cancelled_at && !m.expired_at && !m.done_at;
+// A message is open (can still be cancelled) until it is cancelled, expired, done or replied (same as the server).
+export const messageOpen = (m) => !m.cancelled_at && !m.expired_at && !m.done_at && !m.replied_at;
 
 // Why a message cannot be sent to this device, else null.
 export function messageBlockReason(device) {

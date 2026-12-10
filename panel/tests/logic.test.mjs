@@ -244,7 +244,7 @@ test('optionalResult: a rejected query becomes { data: null, error }, a result p
   assert.deepEqual(await optionalResult({ then: (res) => res(ok) }, 1000), ok);
 });
 
-import { messageState, messageStateText, messageBlockReason, MESSAGE_MAX, messageTextError, switchMessageText, threadItems } from '../js/logic.js';
+import { messageState, messageStateText, messageOpen, messageBlockReason, MESSAGE_MAX, messageTextError, switchMessageText, threadItems } from '../js/logic.js';
 
 const mdev = (v = '1.3.0', extra = {}) => ({ id: 'd1', reporter_version: v, revoked_at: null, ...extra });
 
@@ -256,6 +256,13 @@ test('messageState: cancelled, expired, done, replied, seen, sent in that order'
   assert.equal(messageState({ seen_at: t, replied_at: t, done_at: t }), 'done');
   assert.equal(messageState({ done_at: t, expired_at: t }), 'expired');
   assert.equal(messageState({ expired_at: t, cancelled_at: t, done_at: t }), 'cancelled');
+});
+
+test('messageOpen: open until cancelled, expired, done or replied', () => {
+  const t = '2026-12-08T10:00:00Z';
+  assert.equal(messageOpen({}), true);
+  assert.equal(messageOpen({ seen_at: t }), true);
+  for (const k of ['cancelled_at', 'expired_at', 'done_at', 'replied_at']) assert.equal(messageOpen({ [k]: t }), false, k);
 });
 
 test('messageStateText: one word per state', () => {
