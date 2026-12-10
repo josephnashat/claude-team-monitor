@@ -127,9 +127,15 @@ Functions:
 ## Decisions after the builder check (Claude's calls, Joe may change)
 
 1. **Switch command is built on the PC, not the dashboard.** The message carries the session id and
-   the account label only. The message window builds the command with the PC's own folder rules
-   (the reporter's existing `Resolve-TargetFolder`: the folder already signed in to that account,
-   else `%USERPROFILE%\.claude-accounts\<label>`), so the path is always right for that PC.
+   the account only. After the developer closes the old session (/exit) and clicks **Prepare
+   switch** in the window, the PC copies the conversation to the account's folder (the reporter's
+   existing folder rules: a folder already signed in to that account, else
+   `%USERPROFILE%\.claude-accounts\<label>`) and puts the ready command on the clipboard. Prepare
+   refuses while the old session is still running. The command never includes a prompt.
+9. **Performance (Joe's rule):** no Claude usage; no extra background network calls (messages ride
+   on the existing once-a-minute check; the window makes one "seen" call and one call per reply);
+   nothing runs on the PC when no message is open. Cancellation reaches an open window through a
+   local file, not the network.
 2. **No secret filter.** The fixed warning in the window is the protection; a filter for "codes"
    would block real replies (numbers, versions). Telegram gets the reply text like `/notify-joe`
    today. A Done-only alert says `✅ <PC> marked done: <kind> message from <time>`, never Joe's text.
@@ -143,7 +149,8 @@ Functions:
    shared device RPC limit still applies.
 6. **Deploy order:** migration first (old 1.2.1 reporters keep getting valid `next_switch`
    answers, just with no switch/prompt work and an ignored `messages` key), then publish 1.3.0.
-7. **Cancelled while open:** the window checks the message every minute and closes with "Joe
+7. **Cancelled while open:** the poll removes the message's local file, the window notices within
+   seconds and closes with "Joe
    cancelled this message"; a reply to a cancelled or expired message returns `closed` and the window
    says so.
 8. **Old prompt data:** hidden from the dashboard; the existing 7-day purge removes its text.
