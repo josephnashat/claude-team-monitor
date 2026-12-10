@@ -2,7 +2,7 @@ begin;
 create extension if not exists pgtap;
 \ir support/helpers.inc
 
-select plan(50);
+select plan(32);
 
 select tests.make_admin() as admin_id \gset
 select tests.make_account('Main S', 'src@example.test', 'main') as acc_s \gset
@@ -86,19 +86,13 @@ select is((select e->>'group' from jsonb_array_elements(switch_options(array[:s1
 reset role;
 update device_logins set ends_at = now() + interval '1 day' where account_id = :'acc_a';
 
--- request_creates_rows
+-- request_switch is turned off; the rows the later cases need are inserted directly.
 select tests.as_user(:'admin_id', 'aal2');
-select request_switch(array[:s1, :s2]::bigint[], :'acc_a', 'developer') as ids \gset
+select throws_ok(format('select request_switch(array[%s]::bigint[], %L::uuid, ''auto'')', :s1, :'acc_a'), '22023',
+  'feature turned off', 'request_off: admin gets "feature turned off"');
 reset role;
-select is(cardinality(:'ids'::bigint[]), 2, 'request_creates_rows: two ids');
-select is((select count(*)::int from switch_requests
-            where id = any(:'ids'::bigint[]) and status = 'pending' and to_account = :'acc_a'
-              and mode = 'developer' and from_account = :'acc_s' and device_id = :'dev1'
-              and created_by = :'admin_id'::uuid),
-  2, 'request_creates_rows: pending rows with target, mode, source and creator');
-select is((select session_id from switch_requests where session_row = :s2),
-  '22222222-2222-2222-2222-222222222222', 'request_creates_rows: session id copied');
-select is((select count(*)::int from alerts), 0, 'request_creates_rows: no alert queued');
+insert into switch_requests (device_id, session_row, session_id, from_account, to_account, mode, status, created_by)
+  select :'dev1', id, session_id, :'acc_s', :'acc_a', 'developer', 'pending', :'admin_id'::uuid from sessions where id in (:s1, :s2);
 
 -- request_reserves
 select tests.as_user(:'admin_id', 'aal2');
@@ -108,48 +102,19 @@ select is((select e->>'group' || ':' || (e->>'reason')
 select is((select e->>'group'
              from jsonb_array_elements(switch_options(array[:s1]::bigint[])->'accounts') e where e->>'label' = 'Bk A'),
   'ready', 'request_reserves: same device still sees it as ready');
-select throws_ok(format('select request_switch(array[%s]::bigint[], %L::uuid, ''auto'')', :s_dev2, :'acc_a'), '22023',
-  'account not available', 'request_reserves: other device refused');
-select throws_ok(format('select request_switch(array[%s]::bigint[], %L::uuid, ''auto'')', :s_dev2, :'acc_c'), '22023',
-  'account not available', 'request_unavailable: account at limit refused');
-select throws_ok(format('select request_switch(array[%s]::bigint[], %L::uuid, ''auto'')', :s1, :'acc_d'), '22023',
-  'account not available', 'request_unavailable: account in use on another device refused');
-select throws_ok(format('select request_switch(array[%s]::bigint[], %L::uuid, ''auto'')', :s_dev2, :'acc_e'), '22023',
-  'account not available', 'request_unavailable: the session''s own account refused');
-
--- request_rejects_old_reporter
-select throws_ok(format('select request_switch(array[%s]::bigint[], %L::uuid, ''auto'')', :s_old, :'acc_b'), '22023',
-  'device not switch-capable', 'request_rejects_old_reporter');
-
--- request_rejects_working_and_ended
-select throws_ok(format('select request_switch(array[%s]::bigint[], %L::uuid, ''auto'')', :s_work, :'acc_b'), '22023',
-  'session not switchable', 'request_rejects_working_and_ended: working');
-select throws_ok(format('select request_switch(array[%s]::bigint[], %L::uuid, ''auto'')', :s_end, :'acc_b'), '22023',
-  'session not switchable', 'request_rejects_working_and_ended: ended');
-select is(cardinality(request_switch(array[:s_stale]::bigint[], :'acc_b', 'auto')), 1,
-  'request_rejects_working_and_ended: working but silent for 2 x idle hours is switchable');
-select throws_ok(format('select request_switch(array[%s]::bigint[], %L::uuid, ''sideways'')', :s1, :'acc_b'), '22023',
-  'bad mode', 'request_bad_mode');
-
--- request_replaces_pending
-select request_switch(array[:s1]::bigint[], :'acc_b', 'auto') as new_ids \gset
 reset role;
-select is((select status from switch_requests where id = (:'ids'::bigint[])[1]), 'cancelled',
-  'request_replaces_pending: old pending cancelled');
-select is((select to_account || ':' || status from switch_requests where id = (:'new_ids'::bigint[])[1]),
-  :'acc_b' || ':pending', 'request_replaces_pending: new pending to the new account');
 
--- request_busy
+-- Setup for cancel_switch: a picked_up row for s2, and a fresh pending row for s1
 update switch_requests set status = 'picked_up', picked_up_at = now() where session_row = :s2 and status = 'pending';
+update switch_requests set status = 'cancelled' where session_row = :s1 and status = 'pending';
+insert into switch_requests (device_id, session_row, session_id, from_account, to_account, mode, status)
+  values (:'dev1', :s1, '11111111-1111-1111-1111-111111111111', :'acc_s', :'acc_b', 'auto', 'pending') returning id as new_id \gset
 select tests.as_user(:'admin_id', 'aal2');
-select throws_ok(format('select request_switch(array[%s]::bigint[], %L::uuid, ''auto'')', :s2, :'acc_b'), '22023',
-  'switch already in progress', 'request_busy');
-
 -- cancel_switch
-select cancel_switch((:'new_ids'::bigint[])[1]);
+select cancel_switch(:new_id);
 select cancel_switch((select id from switch_requests where session_row = :s2 and status = 'picked_up'));
 reset role;
-select is((select status from switch_requests where id = (:'new_ids'::bigint[])[1]), 'cancelled',
+select is((select status from switch_requests where id = :new_id), 'cancelled',
   'cancel_switch: pending cancelled');
 select is((select count(*)::int from switch_requests where session_row = :s2 and status = 'picked_up'), 1,
   'cancel_switch: picked_up left alone');
@@ -162,23 +127,6 @@ select ok(not account_blocked(:'acc_e'), 'account_blocked: unknown event does no
 insert into limit_events (account_id, win, resets_at) values (:'acc_e', 'seven_day', now() + interval '2 days');
 select ok(account_blocked(:'acc_e'), 'account_blocked: unresolved event with future reset blocks');
 
--- request_rejects_moved: the old row of a session that now reports under another account
-reset role;
-insert into sessions (session_id, account_id, device_id, state, last_seen_at)
-  values ('88888888-8888-8888-8888-888888888888', :'acc_s', :'dev1', 'idle', now() - interval '1 hour') returning id as s_moved_old \gset
-insert into sessions (session_id, account_id, device_id, state, last_seen_at)
-  values ('88888888-8888-8888-8888-888888888888', :'acc_e', :'dev1', 'idle', now()) returning id as s_moved_new \gset
-insert into sessions (session_id, account_id, device_id, state, last_working_at)
-  values ('99999999-9999-9999-9999-999999999999', :'acc_s', :'dev1', 'working', null) returning id as s_work_null \gset
-select tests.as_user(:'admin_id', 'aal2');
-select throws_ok(format('select request_switch(array[%s]::bigint[], %L::uuid, ''auto'')', :s_moved_old, :'acc_b'), '22023',
-  'session moved to another account', 'request_rejects_moved: superseded row refused');
-select is(cardinality(request_switch(array[:s_moved_new]::bigint[], :'acc_b', 'auto')), 1,
-  'request_rejects_moved: the newest row is switchable');
-
--- request_rejects_working_and_ended: working without last_working_at counts as fresh
-select throws_ok(format('select request_switch(array[%s]::bigint[], %L::uuid, ''auto'')', :s_work_null, :'acc_b'), '22023',
-  'session not switchable', 'request_rejects_working_and_ended: working with no last_working_at');
 reset role;
 
 -- admin_only

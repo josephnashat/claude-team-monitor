@@ -2,7 +2,7 @@ begin;
 create extension if not exists pgtap;
 \ir support/helpers.inc
 
-select plan(82);
+select plan(59);
 
 select tests.make_admin() as admin_id \gset
 select tests.make_account('Main S', 'src@example.test', 'main') as acc_s \gset
@@ -68,53 +68,18 @@ select throws_ok(format('select request_prompt(array[%s]::bigint[], %L)', :s1, '
 reset role;
 
 select tests.as_user(:'admin_id', 'aal2');
-select request_prompt(array[:s1, :s2]::bigint[], E'  continue with the tests \n') as ids \gset
+select throws_ok(format('select request_prompt(array[%s]::bigint[], %L)', :s1, 'hi'), '22023', 'feature turned off',
+  'request_prompt_off: admin gets "feature turned off"');
 reset role;
-select is(cardinality(:'ids'::bigint[]), 2, 'request_prompt_happy: two ids returned');
-select is((select string_agg(r.kind || ':' || r.session_id || ':' || d.name || ':' || r.prompt || ':'
-                             || coalesce(r.mode, '-') || ':' || r.status, '|' order by r.id)
-             from switch_requests r join devices d on d.id = r.device_id where r.id = any(:'ids'::bigint[])),
-  'prompt:sess-1:pc-1:continue with the tests:-:pending|prompt:sess-2:pc-2:continue with the tests:-:pending',
-  'request_prompt_happy: one prompt row per session, on each session''s own PC, text trimmed');
-select is((select count(*)::int from switch_requests r join sessions s on s.id = r.session_row
-            where r.id = any(:'ids'::bigint[]) and r.to_account = s.account_id and r.from_account = s.account_id
-              and r.created_by = :'admin_id'::uuid), 2,
-  'request_prompt_happy: to and from are the session''s own account, created_by set');
+-- request_prompt is turned off, so the prompt rows the later cases need are inserted directly.
+insert into switch_requests (device_id, session_row, session_id, from_account, to_account, kind, prompt, status)
+  values (:'dev1', :s1, 'sess-1', :'acc_s', :'acc_s', 'prompt', 'continue with the tests', 'pending');
+insert into switch_requests (device_id, session_row, session_id, from_account, to_account, kind, prompt, status)
+  values (:'dev2', :s2, 'sess-2', :'acc_a', :'acc_a', 'prompt', 'continue with the tests', 'pending');
+insert into switch_requests (device_id, session_row, session_id, from_account, to_account, kind, prompt, status)
+  values (:'dev2', :s_stale, 'sess-stale', :'acc_a', :'acc_a', 'prompt', repeat('y', 2000), 'pending');
 select id as rp1 from switch_requests where session_id = 'sess-1' and kind = 'prompt' \gset
 select id as rp2 from switch_requests where session_id = 'sess-2' and kind = 'prompt' \gset
-
-select tests.as_user(:'admin_id', 'aal2');
-select is(cardinality(request_prompt(array[:s_stale]::bigint[], repeat('y', 2000))), 1,
-  'request_prompt_text: 2000 characters accepted, stale working session allowed');
-select throws_ok(format('select request_prompt(array[%s]::bigint[], %L)', :s_old, 'hi'), '22023',
-  'device not prompt-capable', 'request_prompt_refuses: reporter older than 1.2.0');
-select throws_ok(format('select request_prompt(array[%s]::bigint[], %L)', :s_work, 'hi'), '22023',
-  'session busy or ended', 'request_prompt_refuses: working');
-select throws_ok(format('select request_prompt(array[%s]::bigint[], %L)', :s_work_null, 'hi'), '22023',
-  'session busy or ended', 'request_prompt_refuses: working without last_working_at counts as fresh');
-select throws_ok(format('select request_prompt(array[%s]::bigint[], %L)', :s_end, 'hi'), '22023',
-  'session busy or ended', 'request_prompt_refuses: ended');
-select throws_ok(format('select request_prompt(array[%s]::bigint[], %L)', :s_lim, 'hi'), '22023',
-  'account at limit', 'request_prompt_refuses: account at limit');
-select throws_ok(format('select request_prompt(array[%s]::bigint[], %L)', :s3, E'  \n '), '22023',
-  'bad prompt', 'request_prompt_refuses: empty text after trim');
-select throws_ok(format('select request_prompt(array[%s]::bigint[], %L)', :s3, repeat('y', 2001)), '22023',
-  'bad prompt', 'request_prompt_refuses: 2001 characters');
-select throws_ok(format('select request_prompt(array[%s]::bigint[], null)', :s3), '22023',
-  'bad prompt', 'request_prompt_refuses: null text');
-select throws_ok(format('select request_prompt(array[%s]::bigint[], %L)', :s_moved_old, 'hi'), '22023',
-  'session moved to another account', 'request_prompt_refuses: superseded row');
-select throws_ok(format('select request_prompt(array[%s]::bigint[], %L)', :s1, 'again'), '22023',
-  'switch already in progress', 'request_prompt_refuses: open (pending) request for the session');
-select throws_ok('select request_prompt(array[0]::bigint[], ''hi'')', '22023',
-  'session not found', 'request_prompt_refuses: unknown session');
-select throws_ok(format('select request_prompt(array[%s, %s]::bigint[], %L)', :s3, :s_end, 'hi'), '22023',
-  'session busy or ended', 'request_prompt_atomic: one bad session refuses the batch');
-reset role;
-select is((select count(*)::int from switch_requests where session_id = 'sess-3'), 0,
-  'request_prompt_atomic: nothing inserted for the good session');
-select is((select count(*)::int from switch_requests where session_id = 'sess-moved'), 0,
-  'request_prompt_refuses: nothing inserted for refused sessions');
 
 -- A prompt keeps the session on its own account: it does not reserve that account against switches.
 select tests.as_user(:'admin_id', 'aal2');
@@ -286,41 +251,7 @@ select is((select count(*)::int from cron.job where jobname = 'prompt-purge' and
             and schedule = '0 * * * *'), 1, 'purge_cron_job_exists: hourly');
 
 -- ---------------------------------------------------------------------------
--- An open prompt never locks the session against a switch; cancel_switch cancels open prompts.
-insert into sessions (session_id, account_id, device_id, state)
-  values ('sess-r1', :'acc_s', :'dev1', 'idle') returning id as r1 \gset
-insert into sessions (session_id, account_id, device_id, state)
-  values ('sess-r2', :'acc_s', :'dev1', 'idle') returning id as r2 \gset
-insert into sessions (session_id, account_id, device_id, state)
-  values ('sess-r3', :'acc_s', :'dev1', 'idle') returning id as r3 \gset
-insert into sessions (session_id, account_id, device_id, state)
-  values ('sess-r4', :'acc_s', :'dev1', 'idle') returning id as r4 \gset
-insert into switch_requests (device_id, session_row, session_id, from_account, to_account, kind, prompt, status)
-  values (:'dev1', :r1, 'sess-r1', :'acc_s', :'acc_s', 'prompt', 'p', 'pending') returning id as rq1 \gset
-insert into switch_requests (device_id, session_row, session_id, from_account, to_account, kind, prompt, status, picked_up_at)
-  values (:'dev1', :r2, 'sess-r2', :'acc_s', :'acc_s', 'prompt', 'p', 'picked_up', now()) returning id as rq2 \gset
-insert into switch_requests (device_id, session_row, session_id, from_account, to_account, kind, prompt, status, picked_up_at)
-  values (:'dev1', :r3, 'sess-r3', :'acc_s', :'acc_s', 'prompt', 'p', 'started', now()) returning id as rq3 \gset
-insert into switch_requests (device_id, session_row, session_id, from_account, to_account, mode, status, picked_up_at)
-  values (:'dev1', :r4, 'sess-r4', :'acc_s', :'acc_a', 'auto', 'started', now()) returning id as rq4 \gset
-
-select tests.as_user(:'admin_id', 'aal2');
-select is(cardinality(request_switch(array[:r1, :r2, :r3]::bigint[], :'acc_a', 'auto')), 3,
-  'switch_replaces_prompt: pending, picked_up and started prompts do not refuse a switch');
-select throws_ok(format('select request_switch(array[%s]::bigint[], %L, ''auto'')', :r4, :'acc_a'), '22023',
-  'switch already in progress', 'switch_replaces_prompt: a started switch still refuses');
-reset role;
-select is((select string_agg(status, ',' order by id) from switch_requests where id in (:rq1, :rq2, :rq3)),
-  'cancelled,cancelled,cancelled', 'switch_replaces_prompt: the open prompts are cancelled');
-select is((select count(*)::int from switch_requests where session_id in ('sess-r1', 'sess-r2', 'sess-r3')
-            and kind = 'switch' and status = 'pending' and to_account = :'acc_a'), 3,
-  'switch_replaces_prompt: one pending switch per session');
-select is((select count(*)::int from alerts where key in ('prompt:' || :rq1 || ':cancelled', 'prompt:' || :rq2 || ':cancelled',
-            'prompt:' || :rq3 || ':cancelled')), 0, 'switch_replaces_prompt: no alert for the cancelled prompts');
-select tests.as_anon();
-select is(prompt_answer(:'tok1', :rq3, 'late'), 'not_found', 'switch_replaces_prompt: late answer for the cancelled prompt');
-reset role;
-
+-- cancel_switch cancels open prompts.
 insert into switch_requests (device_id, session_id, from_account, to_account, kind, prompt, status)
   values (:'dev1', 'cx-1', :'acc_s', :'acc_s', 'prompt', 'p', 'pending') returning id as cx1 \gset
 insert into switch_requests (device_id, session_id, from_account, to_account, kind, prompt, status, picked_up_at)
