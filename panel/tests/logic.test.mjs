@@ -1,7 +1,7 @@
 process.env.TZ = 'UTC';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, switchable, stuckGroups, optionGroups, switchStatusText, movedAway } from '../js/logic.js';
+import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, switchable, stuckGroups, optionGroups, switchStatusText, movedAway, rowBlockReason, promptBlockReason, limitText, promptStatusText, atLimitAccountIds, needsUpdate, cancellable, clockHM, HM_OPTIONS, latestReporterVersion, FALLBACK_REPORTER_VERSION } from '../js/logic.js';
 
 const now = new Date('2026-12-08T12:00:00Z');
 const minAgo = (m) => new Date(now.getTime() - m * 60000).toISOString();
@@ -340,4 +340,112 @@ test('stuckGroups: leaves out sessions that moved to another account', () => {
   assert.deepEqual(stuckGroups(sessions, [dev()], now, 3), [{ device_id: 1, account_id: 5, session_ids: [2, 3] }]);
   const done = { device_id: 1, session_id: 'b', status: 'done', to_account: 6 };
   assert.deepEqual(stuckGroups(sessions, [dev()], now, 3, (s) => (s.session_id === 'b' ? done : undefined)), []);
+});
+
+// ---- Session table logic ----
+const pdev = (v = '1.2.0', extra = {}) => ({ id: 'd1', reporter_version: v, revoked_at: null, ...extra });
+const prow = (extra = {}) => ({ id: 's1', device_id: 'd1', session_id: 'abc', account_id: 'a1', state: 'idle', last_seen_at: minAgo(1), last_working_at: null, ended_at: null, ...extra });
+const pctx = (extra = {}) => ({ now, idleAlertHours: 3, sessions: [], requests: [], accountsById: new Map([['a2', { label: 'Beta' }]]), blockedAccountIds: new Set(), ...extra });
+
+test('rowBlockReason: null when idle on a 1.1.0 device', () => {
+  assert.equal(rowBlockReason(prow(), pdev('1.1.0'), pctx()), null);
+});
+test('rowBlockReason: update the reporter below 1.1.0', () => {
+  assert.equal(rowBlockReason(prow(), pdev('1.0.9'), pctx()), 'update the reporter on this PC');
+});
+test('rowBlockReason: busy working (fresh) but stale working is fine', () => {
+  assert.equal(rowBlockReason(prow({ state: 'working', last_working_at: minAgo(5) }), pdev(), pctx()), 'busy working');
+  assert.equal(rowBlockReason(prow({ state: 'working', last_working_at: minAgo(7 * 60) }), pdev(), pctx()), null);
+});
+test('rowBlockReason: switch in progress from an open switch request', () => {
+  for (const status of ['pending', 'picked_up', 'started', 'needs_sign_in']) {
+    const requests = [{ device_id: 'd1', session_id: 'abc', kind: 'switch', status, updated_at: minAgo(1) }];
+    assert.equal(rowBlockReason(prow(), pdev(), pctx({ requests })), 'switch in progress');
+  }
+  const closed = [{ device_id: 'd1', session_id: 'abc', kind: 'switch', status: 'failed', updated_at: minAgo(1) }];
+  assert.equal(rowBlockReason(prow(), pdev(), pctx({ requests: closed })), null);
+  const other = [{ device_id: 'd1', session_id: 'zzz', kind: 'switch', status: 'pending', updated_at: minAgo(1) }];
+  assert.equal(rowBlockReason(prow(), pdev(), pctx({ requests: other })), null);
+});
+test('rowBlockReason: an open prompt never blocks a switch, but blocks another prompt', () => {
+  for (const status of ['pending', 'picked_up', 'started']) {
+    const requests = [{ device_id: 'd1', session_id: 'abc', kind: 'prompt', status, updated_at: minAgo(1) }];
+    assert.equal(rowBlockReason(prow(), pdev(), pctx({ requests })), null);
+    assert.equal(promptBlockReason(prow(), pdev(), pctx({ requests })), 'switch in progress');
+  }
+  const sw = [{ device_id: 'd1', session_id: 'abc', kind: 'switch', status: 'started', updated_at: minAgo(1) }];
+  assert.equal(promptBlockReason(prow(), pdev(), pctx({ requests: sw })), 'switch in progress');
+});
+test('cancellable: switches while pending, prompts while pending, picked_up or started', () => {
+  const c = (kind, status) => cancellable({ kind, status });
+  assert.deepEqual(['pending', 'picked_up', 'started', 'needs_sign_in', 'done'].map((st) => c('switch', st)),
+    [true, false, false, false, false]);
+  assert.deepEqual(['pending', 'picked_up', 'started', 'answered', 'failed', 'expired', 'cancelled'].map((st) => c('prompt', st)),
+    [true, true, true, false, false, false, false]);
+  assert.equal(cancellable({ status: 'pending' }), true);
+  assert.equal(cancellable(null), false);
+});
+test('clockHM: 24-hour HH:MM with hourCycle h23 (never 24:05)', () => {
+  assert.deepEqual(HM_OPTIONS, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  assert.equal(clockHM('2026-12-08T00:05:00Z'), '00:05');
+  assert.equal(clockHM('2026-12-08T13:42:00Z'), '13:42');
+  assert.equal(clockHM(null), '');
+  assert.equal(promptStatusText({ status: 'answered', answered_at: '2026-12-08T00:05:00Z' }), 'Answered 00:05');
+});
+test('rowBlockReason: moved to <label> (newer row, or done request); beats the other reasons', () => {
+  const newer = prow({ id: 's2', account_id: 'a2', last_seen_at: minAgo(0) });
+  assert.equal(rowBlockReason(prow(), pdev('1.0.0'), pctx({ sessions: [prow(), newer] })), 'moved to Beta');
+  const done = [{ device_id: 'd1', session_id: 'abc', kind: 'switch', status: 'done', to_account: 'a2', updated_at: minAgo(1) }];
+  assert.equal(rowBlockReason(prow(), pdev(), pctx({ requests: done })), 'moved to Beta');
+});
+test('promptBlockReason: needs 1.2.0 and an account under its limit', () => {
+  assert.equal(promptBlockReason(prow(), pdev('1.2.0'), pctx()), null);
+  assert.equal(promptBlockReason(prow(), pdev('1.1.0'), pctx()), 'update the reporter on this PC');
+  assert.equal(promptBlockReason(prow(), pdev('1.2.0'), pctx({ blockedAccountIds: new Set(['a1']) })), 'account at limit: switch it instead');
+  assert.equal(promptBlockReason(prow(), pdev('1.2.0'), pctx({ blockedAccountIds: ['a1'] })), 'account at limit: switch it instead');
+  assert.equal(rowBlockReason(prow(), pdev('1.2.0'), pctx({ blockedAccountIds: new Set(['a1']) })), null);
+});
+test('limitText', () => {
+  assert.equal(limitText(null, null, now, '5h'), '5h -');
+  assert.equal(limitText(40, minAgo(1), now, '5h'), '5h reset');
+  assert.equal(limitText(40, new Date(now.getTime() + 60000).toISOString(), now, 'Wk'), 'Wk 40%');
+  assert.equal(limitText(40, null, now, 'Wk'), 'Wk 40%');
+});
+test('promptStatusText: one text per status', () => {
+  const t = (status, extra = {}) => promptStatusText({ status, ...extra });
+  assert.equal(t('pending'), 'Prompt waiting for the PC…');
+  assert.equal(t('picked_up'), 'PC is opening the session…');
+  assert.equal(t('started'), 'Waiting for the answer…');
+  assert.equal(t('answered', { answered_at: '2026-12-08T09:05:00Z' }), 'Answered 09:05');
+  assert.equal(t('failed', { reason: 'not_signed_in' }), 'Prompt failed: not_signed_in');
+  assert.equal(t('failed'), 'Prompt failed: unknown');
+  assert.equal(t('expired'), 'Prompt expired');
+  assert.equal(t('cancelled'), 'Cancelled');
+});
+test('atLimitAccountIds: a window at 100% with a future reset', () => {
+  const soon = new Date(now.getTime() + 60000).toISOString();
+  const rows = [
+    { account_id: 'a1', five_hour_pct: 100, five_hour_resets_at: soon, seven_day_pct: 10, seven_day_resets_at: soon },
+    { account_id: 'a2', five_hour_pct: 20, five_hour_resets_at: soon, seven_day_pct: 100, seven_day_resets_at: soon },
+    { account_id: 'a3', five_hour_pct: 100, five_hour_resets_at: minAgo(1), seven_day_pct: 99, seven_day_resets_at: soon },
+    { account_id: 'a4', five_hour_pct: 100, five_hour_resets_at: null, seven_day_pct: null, seven_day_resets_at: null },
+  ];
+  assert.deepEqual([...atLimitAccountIds(rows, now)].sort(), ['a1', 'a2']);
+  assert.equal(atLimitAccountIds(null, now).size, 0);
+});
+
+test('needsUpdate compares the device version to the published one', () => {
+  assert.equal(needsUpdate('1.1.0', '1.2.0'), true);
+  assert.equal(needsUpdate('1.10.0', '1.9.0'), false);
+  assert.equal(needsUpdate('1.2.0', '1.2.0'), false);
+  assert.equal(needsUpdate(null, '1.2.0'), true);
+  assert.equal(needsUpdate('', '1.2.0'), true);
+  assert.equal(needsUpdate('1.2.0', null), false);
+});
+
+test('latestReporterVersion: the published release, else the built-in fallback', () => {
+  assert.equal(latestReporterVersion({ data: { version: '1.3.0' }, error: null }), '1.3.0');
+  assert.equal(latestReporterVersion({ data: null, error: null }), FALLBACK_REPORTER_VERSION);
+  assert.equal(latestReporterVersion({ data: { version: '1.3.0' }, error: new Error('x') }), FALLBACK_REPORTER_VERSION);
+  assert.equal(latestReporterVersion(undefined), FALLBACK_REPORTER_VERSION);
 });

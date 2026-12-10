@@ -1,7 +1,9 @@
 Set-StrictMode -Version Latest
 
-$script:ReporterVersion = '1.1.0'
+$script:ReporterVersion = '1.2.0'
 $script:MaxStr = 500
+
+function Get-ReporterVersion { return $script:ReporterVersion }
 
 function Get-ReporterHome {
     if ($env:CLAUDE_MONITOR_HOME) { return $env:CLAUDE_MONITOR_HOME }
@@ -353,6 +355,19 @@ function Save-SessionNotice {
     [IO.File]::WriteAllText($file, ($st | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false))
 }
 
+function Save-SessionPrompt {
+    # Marks the session as reopened for a prompt request (the stop hook sends the answer of the
+    # first turn after OpenedAt) and drops the prompt notice: the old window is gone, and the new
+    # one runs in the same folder, where the notice would otherwise show.
+    param([Parameter(Mandatory)][string]$SessionId, [Parameter(Mandatory)][long]$RequestId, [Parameter(Mandatory)][datetime]$OpenedAt)
+    $file = Get-SessionStateFile $SessionId
+    $st = Read-SessionState $file
+    $st['prompt_request_id'] = $RequestId
+    $st['prompt_opened_at'] = $OpenedAt.ToUniversalTime().ToString('o')
+    foreach ($k in 'switch_notice', 'switch_notice_until', 'switch_notice_folder') { $st.Remove($k) }
+    [IO.File]::WriteAllText($file, ($st | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false))
+}
+
 function Get-SessionNotice {
     # The session's switch notice text while it is valid, else $null.
     param([Parameter(Mandatory)][string]$SessionId, [string]$ConfigDir, [datetime]$Now = (Get-Date))
@@ -466,7 +481,7 @@ function Test-ShouldSend {
         try {
             $prev = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
             # Keep the remembered session account (see Save-SessionAccount).
-            foreach ($k in 'account_email', 'account_uuid', 'process_pid', 'process_started', 'switch_notice', 'switch_notice_until', 'switch_notice_folder') { $v = Get-Prop $prev @($k); if ($v) { $cur[$k] = $v } }
+            foreach ($k in 'account_email', 'account_uuid', 'process_pid', 'process_started', 'switch_notice', 'switch_notice_until', 'switch_notice_folder', 'prompt_request_id', 'prompt_opened_at') { $v = Get-Prop $prev @($k); if ($v) { $cur[$k] = $v } }
             $last = [datetime]::Parse((Get-Prop $prev @('sent')), $null, [Globalization.DateTimeStyles]::RoundtripKind)
             $send = (($Now - $last).TotalSeconds -ge 300)
             if (-not $send) {
@@ -532,16 +547,163 @@ function Add-ReportToOutbox {
     Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $send + '"'), ('"' + $file + '"')
 }
 
-function Invoke-ReportCall {
-    # Synchronous POST of one payload to the report() RPC; returns the server's result.
-    param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)]$Payload)
-    $body = @{ p_token = $Config.device_token; p_payload = $Payload } | ConvertTo-Json -Depth 8 -Compress
+function Invoke-RpcCall {
+    # Synchronous POST to a device RPC with this PC's token; returns the server's result.
+    param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)][string]$Rpc, [Parameter(Mandatory)][hashtable]$Body, [int]$TimeoutSec = 5)
+    $b = @{ p_token = $Config.device_token }
+    foreach ($k in $Body.Keys) { $b[$k] = $Body[$k] }
+    $json = $b | ConvertTo-Json -Depth 8 -Compress
     # Windows PowerShell 5.1 may default to TLS 1.0/1.1, which Supabase refuses.
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     $headers = @{ apikey = $Config.anon_key; Authorization = 'Bearer ' + $Config.anon_key }
-    $uri = ([string]$Config.supabase_url).TrimEnd('/') + '/rest/v1/rpc/report'
-    return (Invoke-RestMethod -Uri $uri -Method Post -Headers $headers -TimeoutSec 5 `
-        -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)))
+    $uri = ([string]$Config.supabase_url).TrimEnd('/') + '/rest/v1/rpc/' + $Rpc
+    return (Invoke-RestMethod -Uri $uri -Method Post -Headers $headers -TimeoutSec $TimeoutSec `
+        -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)))
 }
 
-Export-ModuleMember -Function Save-SessionNotice, Get-SessionNotice, Find-ClaudeProcess, Save-SessionProcess, Get-SessionProcess, Stop-SessionProcess, Save-SessionAccount, Get-SessionAccount, Get-ConfigDirKey, Get-ConfigDirEntries, Resolve-ClaudeConfigDir, Get-PreviousStatusline, Get-Prop, Invoke-ReportCall, Get-ClaudeAccount, Get-GitBranch, Get-DeviceContext, New-ReportPayload, Test-ShouldSend, Write-ReporterLog, Get-ReporterHome, Read-ReporterConfig, Read-StdinJson, Add-ReportToOutbox
+function Invoke-ReportCall {
+    # Synchronous POST of one payload to the report() RPC; returns the server's result.
+    param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)]$Payload)
+    return (Invoke-RpcCall -Config $Config -Rpc 'report' -Body @{ p_payload = $Payload })
+}
+
+function Send-OutboxPayload {
+    # Sends one queued outbox item. A prompt answer ({ rpc: 'prompt_answer', id, transcript_path,
+    # since }) is extracted from the transcript here, in the detached sender, and goes to
+    # prompt_answer(); without a readable since the answer is '' (the server shows
+    # "(no text answer)"). Everything else goes to report(). -Call takes ($Config, $Rpc, $Body).
+    param(
+        [Parameter(Mandatory)]$Config,
+        [Parameter(Mandatory)]$Payload,
+        [scriptblock]$Call = { param($Config, $Rpc, $Body) Invoke-RpcCall -Config $Config -Rpc $Rpc -Body $Body }
+    )
+    if ([string](Get-Prop $Payload @('rpc')) -eq 'prompt_answer') {
+        $id = Get-Prop $Payload @('id')
+        $since = ConvertTo-UtcTime (Get-Prop $Payload @('since'))
+        $answer = ''
+        if ($null -ne $since) {
+            $answer = Get-LastAssistantText -TranscriptPath ([string](Get-Prop $Payload @('transcript_path'))) -Since $since
+        }
+        return (& $Call $Config 'prompt_answer' @{
+            p_id     = $(if ($null -ne $id) { [long]$id } else { $null })
+            p_answer = [string]$answer
+        })
+    }
+    return (& $Call $Config 'report' @{ p_payload = $Payload })
+}
+
+function ConvertTo-UtcTime {
+    # A transcript / state timestamp ([datetime] or ISO 8601 text) as UTC; $null when unreadable.
+    param($Value)
+    if ($Value -is [datetime]) { return $Value.ToUniversalTime() }
+    if ($Value -isnot [string] -or -not $Value) { return $null }
+    $d = [datetime]::MinValue
+    if ([datetime]::TryParse($Value, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]'AdjustToUniversal,AssumeUniversal', [ref]$d)) { return $d }
+    return $null
+}
+
+function Find-LastAssistantMessage {
+    # Walks transcript lines from the end. Returns @{ Text; Complete }: Text is the joined text
+    # parts of the last main-thread assistant message after Since ('' when none); Complete is
+    # true when an older line ended the search (an earlier message, or one at/before Since), so
+    # the lines before the given ones cannot change the result.
+    param([string[]]$Lines, [datetime]$Since)
+    $parts = New-Object 'System.Collections.Generic.List[string]'
+    $msgId = $null
+    $found = $false
+    for ($i = $Lines.Length - 1; $i -ge 0; $i--) {
+        $l = $Lines[$i]
+        if ($l.IndexOf('"assistant"') -lt 0) { continue }
+        $j = $null
+        try { $j = $l | ConvertFrom-Json } catch { continue }
+        if ([string](Get-Prop $j @('type')) -ne 'assistant') { continue }
+        if ((Get-Prop $j @('isSidechain')) -eq $true) { continue }
+        $ts = ConvertTo-UtcTime (Get-Prop $j @('timestamp'))
+        if ($null -eq $ts -or $ts -le $Since) { return @{ Text = ($parts -join "`n`n"); Complete = $true } }
+        $id = [string](Get-Prop $j @('message', 'id'))
+        if ($found -and (-not $id -or $id -ne $msgId)) { return @{ Text = ($parts -join "`n`n"); Complete = $true } }
+        $found = $true
+        $msgId = $id
+        $content = Get-Prop $j @('message', 'content')
+        $texts = @()
+        if ($content -is [string]) { if ($content) { $texts = @($content) } }
+        else {
+            foreach ($c in @($content)) {
+                if ([string](Get-Prop $c @('type')) -eq 'text') {
+                    $t = Get-Prop $c @('text')
+                    if ($t -is [string] -and $t) { $texts += $t }
+                }
+            }
+        }
+        # Walking backwards: put this line's parts before the ones already collected.
+        $parts.InsertRange(0, [string[]]$texts)
+    }
+    return @{ Text = ($parts -join "`n`n"); Complete = $false }
+}
+
+function Get-LastAssistantText {
+    # Claude's final text of the turn: the text parts of the last main-thread assistant message
+    # written after Since, joined by a blank line; '' when there is none (e.g. tool use only).
+    # Claude Code writes one JSONL line per content block; the blocks of one message share
+    # message.id. Only the tail of the file is read (WindowBytes, doubled while the search has
+    # not reached a line that ends it, up to the whole file), so a long history costs little.
+    param([string]$TranscriptPath, [Parameter(Mandatory)][datetime]$Since, [long]$WindowBytes = 1MB)
+    try {
+        if (-not $TranscriptPath -or -not (Test-Path -LiteralPath $TranscriptPath -PathType Leaf)) { return '' }
+        $since = $Since.ToUniversalTime()
+        $utf8 = New-Object Text.UTF8Encoding $false
+        # Claude Code may still hold the file open for writing.
+        $fs = New-Object IO.FileStream($TranscriptPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+        try {
+            $len = $fs.Length
+            $window = [math]::Max([long]1, $WindowBytes)
+            while ($true) {
+                $offset = [math]::Max([long]0, $len - $window)
+                $count = [int]($len - $offset)
+                $buf = New-Object byte[] $count
+                [void]$fs.Seek($offset, [IO.SeekOrigin]::Begin)
+                $read = 0
+                while ($read -lt $count) {
+                    $n = $fs.Read($buf, $read, $count - $read)
+                    if ($n -le 0) { break }
+                    $read += $n
+                }
+                $lines = @($utf8.GetString($buf, 0, $read) -split "`r?`n")
+                # Mid-file, the first line is (possibly) cut: drop it.
+                if ($offset -gt 0) { $lines = if ($lines.Length -gt 1) { [string[]]$lines[1..($lines.Length - 1)] } else { [string[]]@() } }
+                $r = Find-LastAssistantMessage -Lines $lines -Since $since
+                if ($r.Complete -or $offset -eq 0) { return $r.Text }
+                $window *= 2
+            }
+        } finally { $fs.Dispose() }
+    } catch { return '' }
+}
+
+function Add-PromptAnswerToOutbox {
+    # On the first Stop after a prompt reopened the session (Save-SessionPrompt), queues the
+    # request for prompt_answer() and clears the marker, so later turns send nothing. The
+    # transcript is not read here (the hook must stay instant): the detached sender extracts the
+    # answer (Send-OutboxPayload). since is $null when the opening time is unreadable.
+    param([Parameter(Mandatory)][string]$SessionId, [string]$TranscriptPath)
+    $file = Get-SessionStateFile $SessionId
+    $st = Read-SessionState $file
+    $id = $st['prompt_request_id']
+    if (-not $id) { return }
+    try {
+        $since = ConvertTo-UtcTime $st['prompt_opened_at']
+        Add-ReportToOutbox -Payload @{
+            rpc             = 'prompt_answer'
+            id              = [long]$id
+            transcript_path = $TranscriptPath
+            since           = $(if ($null -ne $since) { $since.ToString('o') } else { $null })
+        }
+    } finally {
+        $st = Read-SessionState $file
+        $st.Remove('prompt_request_id')
+        $st.Remove('prompt_opened_at')
+        try { [IO.File]::WriteAllText($file, ($st | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false)) } catch { }
+    }
+}
+
+
+Export-ModuleMember -Function Save-SessionNotice, Save-SessionPrompt, Get-SessionNotice, Find-ClaudeProcess, Save-SessionProcess, Get-SessionProcess, Stop-SessionProcess, Save-SessionAccount, Get-SessionAccount, Get-ConfigDirKey, Get-ConfigDirEntries, Resolve-ClaudeConfigDir, Get-PreviousStatusline, Get-Prop, Invoke-ReportCall, Invoke-RpcCall, Send-OutboxPayload, Get-LastAssistantText, Add-PromptAnswerToOutbox, Get-ClaudeAccount, Get-GitBranch, Get-DeviceContext, New-ReportPayload, Test-ShouldSend, Write-ReporterLog, Get-ReporterVersion, Get-ReporterHome, Read-ReporterConfig, Read-StdinJson, Add-ReportToOutbox

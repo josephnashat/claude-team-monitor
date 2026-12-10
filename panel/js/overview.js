@@ -1,10 +1,11 @@
 import { db } from './db.js';
 import { h } from './dom.js';
-import { liveState, limitView, forecast, ago, semverLt, visibleWarnings, optionalResult, switchable, stuckGroups, movedAway } from './logic.js';
+import { liveState, limitView, forecast, ago, semverLt, visibleWarnings, optionalResult, rowBlockReason, promptBlockReason, atLimitAccountIds, needsUpdate, latestReporterVersion } from './logic.js';
 import { renderInsights } from './insights.js';
 import { renderNotifications } from './notifications.js';
 import { dismissControl } from './dismiss.js';
-import { openSwitchPicker, switchStatusBadge, cancelSwitchButton, switchCapable, OPEN_STATUSES, UPDATE_REPORTER } from './switch.js';
+import { openSwitchPicker, switchStatusBadge, cancelSwitchButton, OPEN_STATUSES } from './switch.js';
+import { openPromptDialog, promptStatusLine, promptAnswerBox } from './prompt.js';
 
 const LIVE_WINDOW_MS = 10 * 60000;
 const SAMPLE_WINDOW_MS = 6 * 3600000;
@@ -17,9 +18,14 @@ const OPTIONAL_TIMEOUT_MS = 8000;
 // Finished switch requests stay visible this long ("Running on aiagent7", "Failed: ...").
 const SWITCH_RECENT_MS = 2 * 3600000;
 
+// Prompts (and their answers) stay visible this long; their text is removed after 7 days anyway.
+const PROMPT_RECENT_MS = 7 * 86400000;
+
 let cleanup = null;
-// Account ids whose "+N more sessions" list is open; survives refreshes.
+// Account ids whose session table is open; survives refreshes.
 const expanded = new Set();
+// Ticked session row ids per account id; survives refreshes (pruned on every draw).
+const selected = new Map();
 
 function withTimeout(promise, ms) {
   let t;
@@ -40,6 +46,7 @@ async function load() {
   const notesSince = new Date(now - 7 * 86400000).toISOString();
   const samplesSince = new Date(now - SAMPLE_WINDOW_MS).toISOString();
   const switchSince = new Date(now - SWITCH_RECENT_MS).toISOString();
+  const promptSince = new Date(now - PROMPT_RECENT_MS).toISOString();
   const required = withTimeout(Promise.all([
     db.from('accounts').select('*').order('label'),
     db.from('account_status').select('*'),
@@ -57,8 +64,11 @@ async function load() {
     db.from('switch_requests').select('*')
       .or(`status.in.(${OPEN_STATUSES.join(',')}),updated_at.gte."${switchSince}"`)
       .order('created_at', { ascending: false }).limit(200),
+    db.from('switch_requests').select('*').eq('kind', 'prompt').gte('created_at', promptSince)
+      .order('created_at', { ascending: false }).limit(200),
+    db.from('reporter_release').select('version').eq('id', 1).maybeSingle(),
   ].map((q) => optionalResult(q, OPTIONAL_TIMEOUT_MS)));
-  const [[accounts, status, sessions, devices, samples, settings, next], [insights, dismissals, notes, switches]] =
+  const [[accounts, status, sessions, devices, samples, settings, next], [insights, dismissals, notes, switches, prompts, release]] =
     await Promise.all([required, optional]);
   for (const r of [accounts, status, sessions, devices, samples, settings, next]) if (r.error) throw r.error;
   return {
@@ -70,8 +80,12 @@ async function load() {
     insights: insights.error ? null : insights.data || null,
     dismissals: dismissals.error ? [] : dismissals.data || [],
     notifications: notes.error ? [] : notes.data || [],
-    // Switch requests are optional too: without them the Switch buttons still work, only the badges are missing.
+    // Switch requests are optional too: without them selection still works (the server re-checks), only the badges are missing.
     switches: switches.error ? [] : switches.data || [],
+    // Recent prompts with their answers (optional too: only the Last prompt column needs them).
+    prompts: prompts.error ? [] : prompts.data || [],
+    // Published reporter version (optional: a failed load falls back to the built-in one).
+    latestReporter: latestReporterVersion(release),
   };
 }
 
@@ -117,79 +131,119 @@ function enrich(d) {
       || (st.reported_at ? new Date(st.reported_at).getTime() : 0);
     const dev = devicesBy.get(a.current_device_id);
     const fc = forecast(samplesBy.get(a.id), 'seven_day_pct', st.seven_day_resets_at, d.now);
-    return { a, st, state, live, top: live[0], extra: live.length - 1, lastSeen, dev, fc };
+    return { a, st, state, live, top: live[0], lastSeen, dev, fc };
   });
 }
 
-// Switch data shared by the account rows: latest request per session, "Switch these N" groups.
-function switchContext(d, refresh) {
-  const idle = d.settings?.idle_alert_hours;
-  const devicesBy = new Map(d.devices.map((x) => [x.id, x]));
-  const labels = new Map(d.accounts.map((a) => [a.id, a.label]));
-  const latest = new Map(); // d.switches is newest first
-  for (const r of d.switches) {
+// "Update the reporter" badge for a known device whose reporter is older than the published one.
+function outdatedBadge(dev, latest) {
+  return dev && needsUpdate(dev.reporter_version, latest)
+    ? h('span', { class: 'badge outdated', title: `Reporter ${dev.reporter_version || 'unknown'}, latest ${latest}` }, 'Update the reporter')
+    : null;
+}
+
+// Data the session tables need: block reasons, latest switch and prompt per session.
+// `requests` are switch_requests rows of both kinds (duplicates by id are fine); `labels` maps
+// account id -> label; `devices` are device rows (a revoked or unknown device counts as too old).
+export function sessionContext({ now, idle, sessions, requests, labels, devices, blocked, refresh, latestReporter }) {
+  const devicesBy = new Map(devices.filter((x) => x.revoked_at == null).map((x) => [x.id, x]));
+  const unique = [...new Map(requests.map((r) => [r.id, r])).values()]
+    .sort((p, q) => new Date(q.created_at) - new Date(p.created_at)); // newest first
+  const latest = { switch: new Map(), prompt: new Map() };
+  for (const r of unique) {
+    const m = latest[r.kind === 'prompt' ? 'prompt' : 'switch'];
     const k = `${r.device_id}|${r.session_id}`;
-    if (!latest.has(k)) latest.set(k, r);
+    if (!m.has(k)) m.set(k, r);
   }
-  const reqOf = (s) => latest.get(`${s.device_id}|${s.session_id}`);
-  // A request the PC is already working on cannot be replaced (request_switch refuses it).
-  const inProgress = (s) => { const r = reqOf(s); return !!r && r.status !== 'pending' && OPEN_STATUSES.includes(r.status); };
-  // The old row of a session that now runs under another account cannot be switched either.
-  const moved = (s) => movedAway(s, d.sessions, reqOf(s));
-  const groups = byKey(stuckGroups(d.sessions.filter((s) => !inProgress(s) && !moved(s)), d.devices, d.now, idle, reqOf), 'account_id');
-  return { now: d.now, idle, devicesBy, labels, reqOf, inProgress, moved, groups, refresh };
+  const key = (s) => `${s.device_id}|${s.session_id}`;
+  const recentSwitch = (r) => r && (OPEN_STATUSES.includes(r.status) || now - new Date(r.updated_at) < SWITCH_RECENT_MS);
+  return {
+    now, idle, devicesBy, labels, refresh, latestReporter,
+    block: {
+      now, idleAlertHours: idle, sessions, requests: unique, blockedAccountIds: blocked,
+      accountsById: new Map([...labels].map(([id, label]) => [id, { label }])),
+    },
+    // Finished switches show for SWITCH_RECENT_MS, like before.
+    latestSwitch: (s) => { const r = latest.switch.get(key(s)); return recentSwitch(r) ? r : null; },
+    latestPrompt: (s) => latest.prompt.get(key(s)) || null,
+  };
 }
 
-// Status badge of the session's latest switch request, plus its Switch button.
-function switchControls(s, ctx) {
-  const req = ctx.reqOf(s);
-  const dev = ctx.devicesBy.get(s.device_id);
-  let btn = null;
-  if (!ctx.inProgress(s) && !ctx.moved(s)) {
-    if (switchable(s, dev, ctx.now, ctx.idle)) {
-      btn = h('button', { type: 'button', class: 'switch-btn', onclick: () => openSwitchPicker([s.id], ctx.refresh) }, 'Switch');
-    } else if (!switchCapable(dev)) {
-      btn = h('button', { type: 'button', class: 'switch-btn', disabled: true, title: UPDATE_REPORTER,
-        'aria-label': `Switch: ${UPDATE_REPORTER}` }, 'Switch');
-    }
-  }
-  if (!req && !btn) return null;
-  return h('span', { class: 'sw-inline' },
-    req ? switchStatusBadge(req, ctx.labels.get(req.to_account)) : null,
-    req?.status === 'pending' ? cancelSwitchButton(req, ctx.refresh) : null,
-    btn);
-}
+const SESSION_COLS = ['Select', 'Title', 'State', 'PC', 'Project', 'Started', 'Last prompt'];
 
-// "Switch these N" for each PC where this account has two or more stuck sessions.
-function groupSwitchButtons(accountId, ctx) {
-  const groups = ctx.groups.get(accountId) || [];
-  return groups.map((g) => h('button', {
-    type: 'button', class: 'switch-btn', onclick: () => openSwitchPicker(g.session_ids, ctx.refresh),
-  }, `Switch these ${g.session_ids.length}`,
-  groups.length > 1 ? ` on ${ctx.devicesBy.get(g.device_id)?.name || 'PC'}` : ''));
+// One account's live sessions as a multi-select table with "Switch selected" / "Send prompt to selected".
+export function sessionTable(accountId, rows, ctx) {
+  if (!selected.has(accountId)) selected.set(accountId, new Set());
+  const sel = selected.get(accountId);
+  const info = rows.map((s) => {
+    const dev = ctx.devicesBy.get(s.device_id);
+    return { s, reason: rowBlockReason(s, dev, ctx.block), promptReason: promptBlockReason(s, dev, ctx.block) };
+  });
+  const selectable = new Set(info.filter((i) => !i.reason).map((i) => i.s.id));
+  for (const id of [...sel]) if (!selectable.has(id)) sel.delete(id);
+
+  const boxes = new Map();
+  const all = h('input', { type: 'checkbox', 'aria-label': 'Select all sessions', disabled: selectable.size === 0,
+    onchange: () => {
+      if (all.checked) selectable.forEach((id) => sel.add(id)); else sel.clear();
+      for (const [id, b] of boxes) b.checked = sel.has(id);
+      update();
+    } });
+  const switchBtn = h('button', { type: 'button', class: 'switch-btn', onclick: () => openSwitchPicker([...sel], ctx.refresh) });
+  const promptBtn = h('button', { type: 'button', class: 'switch-btn', onclick: () => openPromptDialog([...sel], ctx.refresh) });
+
+  function update() {
+    const n = sel.size;
+    all.checked = n > 0 && n === selectable.size;
+    all.indeterminate = n > 0 && n < selectable.size;
+    const chosen = info.filter((i) => sel.has(i.s.id));
+    const onePc = new Set(chosen.map((i) => i.s.device_id)).size <= 1;
+    switchBtn.textContent = onePc ? `Switch selected (${n})` : 'Switch selected: pick sessions on one PC';
+    switchBtn.disabled = n === 0 || !onePc;
+    const noPrompt = chosen.find((i) => i.promptReason);
+    promptBtn.textContent = `Send prompt to selected (${n})`;
+    promptBtn.disabled = n === 0 || !!noPrompt;
+    if (noPrompt) promptBtn.title = `${noPrompt.s.title || 'A session'}: ${noPrompt.promptReason}`;
+    else promptBtn.removeAttribute('title');
+  }
+
+  const line = (i) => {
+    const { s } = i;
+    const box = h('input', { type: 'checkbox', disabled: !!i.reason, checked: sel.has(s.id),
+      'aria-label': `Select ${s.title || 'session'}`,
+      onchange: () => { if (box.checked) sel.add(s.id); else sel.delete(s.id); update(); } });
+    boxes.set(s.id, box);
+    const note = i.reason || (i.promptReason ? `no prompt: ${i.promptReason}` : null);
+    const st = liveState([s], ctx.now, ctx.idle);
+    const sw = ctx.latestSwitch(s);
+    const pr = ctx.latestPrompt(s);
+    const dev = ctx.devicesBy.get(s.device_id);
+    return h('tr', { class: i.reason ? 'blocked' : null },
+      h('td', { 'data-label': SESSION_COLS[0], class: 'pick' }, h('label', null, box, note ? h('small', null, note) : null)),
+      h('td', { 'data-label': SESSION_COLS[1], class: 'title' }, s.title || '-'),
+      h('td', { 'data-label': SESSION_COLS[2] }, h('span', { class: `badge ${st}` }, st),
+        sw ? h('span', { class: 'sw-inline' }, switchStatusBadge(sw, ctx.labels.get(sw.to_account)),
+          sw.status === 'pending' ? cancelSwitchButton(sw, ctx.refresh) : null) : null),
+      h('td', { 'data-label': SESSION_COLS[3] }, dev?.name || s.computer || '-', ' ', outdatedBadge(dev, ctx.latestReporter), s.win_user ? h('small', null, s.win_user) : null),
+      h('td', { 'data-label': SESSION_COLS[4] }, s.project || '-'),
+      h('td', { 'data-label': SESSION_COLS[5] }, s.started_at ? ago(s.started_at, ctx.now) : '-'),
+      h('td', { 'data-label': SESSION_COLS[6], class: 'prompt' },
+        pr ? [promptStatusLine(pr, ctx.refresh), promptAnswerBox(pr)] : '-'));
+  };
+
+  const table = h('table', { class: 'sublist' },
+    h('thead', null, h('tr', null, h('th', { scope: 'col', class: 'pick' }, all),
+      SESSION_COLS.slice(1).map((c) => h('th', { scope: 'col' }, c)))),
+    h('tbody', null, info.map(line)));
+  update();
+  return h('div', { class: 'sess-table' }, table, h('div', { class: 'actions' }, switchBtn, promptBtn));
 }
 
 const COLS = ['Account', 'State', 'Device / user', 'Project', 'Session', 'Weekly', '5-hour', 'Forecast', 'Now', 'Last seen'];
 
-function sessionsRow(r, d, id, ctx) {
-  const idleHours = d.settings?.idle_alert_hours;
-  const devicesBy = new Map(d.devices.map((x) => [x.id, x.name]));
-  const cols = ['Title', 'Project', 'PC', 'Windows user', 'Started', 'State', 'Switch'];
-  const list = h('table', { class: 'sublist' },
-    h('thead', null, h('tr', null, cols.map((c) => h('th', { scope: 'col' }, c)))),
-    h('tbody', null, r.live.map((s) => {
-      const st = liveState([s], d.now, idleHours);
-      return h('tr', null,
-        h('td', { 'data-label': cols[0], class: 'title' }, s.title || '-'),
-        h('td', { 'data-label': cols[1] }, s.project || '-'),
-        h('td', { 'data-label': cols[2] }, devicesBy.get(s.device_id) || s.computer || '-'),
-        h('td', { 'data-label': cols[3] }, s.win_user || '-'),
-        h('td', { 'data-label': cols[4] }, s.started_at ? ago(s.started_at, d.now) : '-'),
-        h('td', { 'data-label': cols[5] }, h('span', { class: `badge ${st}` }, st)),
-        h('td', { 'data-label': cols[6] }, switchControls(s, ctx)));
-    })));
+function sessionsRow(r, id, ctx) {
   return h('tr', { class: 'subrow', id, hidden: !expanded.has(r.a.id) },
-    h('td', { colspan: COLS.length }, list));
+    h('td', { colspan: COLS.length }, sessionTable(r.a.id, r.live, ctx)));
 }
 
 function row(r, d, ctx) {
@@ -198,8 +252,9 @@ function row(r, d, ctx) {
   const subId = `sessions-${a.id}`;
   let sub = null;
   let more = null;
-  if (r.extra > 0) {
-    sub = sessionsRow(r, d, subId, ctx);
+  const n = r.live.length;
+  if (n > 0) {
+    sub = sessionsRow(r, subId, ctx);
     more = h('button', {
       type: 'button', class: 'link more', 'aria-controls': subId,
       'aria-expanded': expanded.has(a.id) ? 'true' : 'false',
@@ -209,7 +264,7 @@ function row(r, d, ctx) {
         more.setAttribute('aria-expanded', String(open));
         sub.hidden = !open;
       },
-    }, `+${r.extra} more session${r.extra > 1 ? 's' : ''}`);
+    }, `${n} session${n > 1 ? 's' : ''} `, h('span', { class: 'caret', 'aria-hidden': 'true' }, '▾'));
   }
   const device = [r.dev?.name || s?.computer, s?.win_user].filter(Boolean).join(' · ');
   const cells = [
@@ -217,12 +272,10 @@ function row(r, d, ctx) {
       h('a', { href: `#account-${encodeURIComponent(a.id)}`, class: 'label' }, a.label),
       a.owner ? h('small', null, a.owner) : null),
     h('td', { 'data-label': COLS[1] }, h('span', { class: `badge ${r.state}` }, r.state)),
-    h('td', { 'data-label': COLS[2] }, device || '-'),
+    h('td', { 'data-label': COLS[2] }, device || '-', ' ', outdatedBadge(r.dev, d.latestReporter)),
     h('td', { 'data-label': COLS[3] }, s?.project || a.current_project || '-'),
     h('td', { 'data-label': COLS[4], class: 'title' }, s?.title || '-',
-      s ? switchControls(s, ctx) : null,
-      more ? h('small', null, more) : null,
-      groupSwitchButtons(a.id, ctx)),
+      more ? h('small', null, more) : null),
     h('td', { 'data-label': COLS[5] }, bar(st.seven_day_pct, st.seven_day_resets_at, st.reported_at, now)),
     h('td', { 'data-label': COLS[6] }, bar(st.five_hour_pct, st.five_hour_resets_at, st.reported_at, now)),
     h('td', { 'data-label': COLS[7] }, forecastText(r.fc)),
@@ -289,7 +342,11 @@ function banner(w, onDismiss) {
 
 function draw(main, d, onDismiss) {
   const rows = enrich(d);
-  const ctx = switchContext(d, onDismiss);
+  const ctx = sessionContext({
+    now: d.now, idle: d.settings?.idle_alert_hours, sessions: d.sessions, requests: [...d.switches, ...d.prompts],
+    labels: new Map(d.accounts.map((a) => [a.id, a.label])), devices: d.devices,
+    blocked: atLimitAccountIds(d.status, d.now), refresh: onDismiss, latestReporter: d.latestReporter,
+  });
   main.replaceChildren(...[
     h('h1', null, 'Overview', h('small', { class: 'muted stamp' }, `updated ${d.now.toLocaleTimeString('en-GB')}`)),
     warnings(d, onDismiss),

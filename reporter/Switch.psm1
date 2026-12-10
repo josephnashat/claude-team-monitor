@@ -4,6 +4,7 @@ Set-StrictMode -Version Latest
 # never reads .credentials.json and learns login state only from `claude auth status --text`.
 
 Import-Module (Join-Path $PSScriptRoot 'ClaudeMonitor.psm1')
+Import-Module (Join-Path $PSScriptRoot 'Update.psm1')
 
 $script:SyncItems = @('settings.json', 'CLAUDE.md', 'commands', 'agents', 'skills')
 
@@ -336,9 +337,11 @@ function Copy-Transcript {
 
 $script:ContinuePrompt = 'Continue where you left off.'
 $script:SessionIdPattern = '^[0-9a-fA-F-]{36}\z'
+$script:PromptMaxChars = 2000
 $script:NoticeMinutes = 10
 $script:NoticeWaitSeconds = 30
 $script:LoginReportMinutes = 60
+$script:PromptFileMinutes = 60
 
 function Invoke-DeviceRpc {
     # Synchronous POST to a device RPC with this PC's token; returns the server's result.
@@ -382,6 +385,51 @@ function New-ResumeScript {
     return ('Set-Location -LiteralPath {0}; {1}; claude --resume {2} {3}' -f (ConvertTo-PsLiteral $Cwd), $envPart, $SessionId, (ConvertTo-PsLiteral $script:ContinuePrompt))
 }
 
+function Find-ClaudeExe {
+    # The native claude.exe on PATH, or $null. Prompts need it: the prompt reaches it through
+    # PowerShell's --% verbatim arguments, which an npm claude.ps1 or claude.cmd shim would not
+    # receive as one argument (and cmd.exe would parse).
+    $c = @(Get-Command 'claude.exe' -CommandType Application -ErrorAction SilentlyContinue) | Select-Object -First 1
+    if ($c) { return [string]$c.Source }
+    return $null
+}
+
+function New-PromptResumeScript {
+    # The fixed command the new window runs for a prompt request: stop at the first error, read the
+    # prompt file into a variable and delete the file (first, so a failing step after it never
+    # leaves the prompt on disk), go to the session's folder, select its config folder, then
+    # resume the session with the prompt as one argument after `--` (a prompt starting with `-`
+    # must not reach claude's option parser; the `--` sits after --% so PowerShell keeps it).
+    # The prompt never becomes script text. Windows PowerShell 5.1 cannot pass every string to a
+    # native program intact (it miscounts \" when deciding to add quotes), so the script quotes
+    # the prompt itself by the Windows rules (\" for a quote, backslashes before a quote or the
+    # end doubled) into an environment variable that --% inserts into the command line verbatim.
+    # The --% part runs to the end of the line, so claude comes last. The script holds no double
+    # quote (Start-ResumeWindow puts it in one double-quoted argument): [char]34 stands for it.
+    param(
+        [Parameter(Mandatory)][string]$SessionId,
+        [Parameter(Mandatory)][string]$Folder,
+        [Parameter(Mandatory)][string]$Cwd,
+        [Parameter(Mandatory)][string]$PromptFile,
+        [Parameter(Mandatory)][string]$Claude
+    )
+    if ($SessionId -cnotmatch $script:SessionIdPattern) { throw 'bad session id' }
+    $envPart = if (Test-DefaultConfigDir $Folder) { 'Remove-Item Env:\CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue' } else { '$env:CLAUDE_CONFIG_DIR=' + (ConvertTo-PsLiteral $Folder) }
+    $file = ConvertTo-PsLiteral $PromptFile
+    return (@(
+        '$ErrorActionPreference=''Stop'''
+        ('$p=[IO.File]::ReadAllText(' + $file + ',[Text.Encoding]::UTF8)')
+        ('Remove-Item -LiteralPath ' + $file + ' -ErrorAction SilentlyContinue')
+        ('Set-Location -LiteralPath ' + (ConvertTo-PsLiteral $Cwd))
+        $envPart
+        '$q=[string][char]34'
+        '$env:CLAUDE_MONITOR_PROMPT=$q+([regex]::Replace($p,''(\\*)''+$q,{param($m) $m.Groups[1].Value*2+''\''+$q}) -replace ''(\\+)\z'',''$1$1'')+$q'
+        'Remove-Variable p,q'
+        '$ErrorActionPreference=''Continue'''
+        ('& ' + (ConvertTo-PsLiteral $Claude) + ' --resume ' + $SessionId + ' --% -- %CLAUDE_MONITOR_PROMPT%')
+    ) -join '; ')
+}
+
 function Start-ResumeWindow {
     # Opens a visible PowerShell window running Script (process-scope Bypass, so an npm-installed
     # claude.ps1 also runs under a Restricted policy). Windows PowerShell 5.1 joins -ArgumentList
@@ -417,17 +465,72 @@ function Send-SwitchResult {
     try { Write-ReporterLog ('switch {0}: {1}{2} -> {3}' -f $Id, $Status, $(if ($Reason) { " ($Reason)" } else { '' }), [string]$answer) } catch { }
 }
 
+function New-PromptPlan {
+    # A prompt request reopens the session where it is: the folder holding the transcript, with no
+    # folder sync, transcript copy or trust change. That folder must be signed in to the request's
+    # account (email, case-insensitive), else the request fails with not_signed_in before anything
+    # is shown or stopped.
+    param([Parameter(Mandatory)]$Request, [Parameter(Mandatory)][hashtable]$Plan, [scriptblock]$Run)
+    $Plan.Kind = 'prompt'
+    $sid = [string](Get-Prop $Request @('session_id'))
+    $prompt = Get-Prop $Request @('prompt')
+    $text = if ($prompt -is [string]) { $prompt.Trim() } else { '' }
+    # Length in characters as the server counts them (a surrogate pair is one).
+    $chars = $text.Length - [regex]::Matches($text, '[\uDC00-\uDFFF]').Count
+    if ($sid -cnotmatch $script:SessionIdPattern -or $chars -lt 1 -or $chars -gt $script:PromptMaxChars) {
+        $Plan.Fail = 'bad_request'
+        return $Plan
+    }
+    $Plan.SessionId = $sid
+    $Plan.Prompt = $text
+    try {
+        $t = Find-Transcript -SessionId $sid
+        if (-not $t) { $Plan.Fail = 'no_transcript'; return $Plan }
+        if (-not $t.cwd -or -not (Test-Path -LiteralPath $t.cwd -PathType Container)) { $Plan.Fail = 'no_cwd'; return $Plan }
+        $Plan.Transcript = $t
+        $Plan.Target = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $t.path))
+    } catch {
+        $Plan.Fail = 'no_transcript'
+        return $Plan
+    }
+    $login = if ($Run) { Get-LoginStatus -ConfigDir $Plan.Target -Run $Run } else { Get-LoginStatus -ConfigDir $Plan.Target }
+    $email = [string](Get-Prop $Request @('email'))
+    if (-not $login.signed_in -or -not $login.email -or -not $email.Trim() -or ($login.email -ine $email.Trim())) {
+        $Plan.Fail = 'not_signed_in'
+        return $Plan
+    }
+    $Plan.Claude = Find-ClaudeExe
+    if (-not $Plan.Claude) { $Plan.Fail = 'launch_error'; return $Plan }
+    $Plan.NeedsSignIn = $false
+    $Plan.Warn = $true
+    $Plan.Title = ConvertTo-DisplayText (Get-Prop $Request @('title'))
+    if (-not $Plan.Title) { $Plan.Title = 'this session' }
+    return $Plan
+}
+
 function New-SwitchPlan {
     # Checks one request and decides where it goes: transcript, cwd, normal (source) folder, target
     # folder and whether the developer is warned first. Returns $null for a request without a valid
-    # id (skipped), else a plan; a plan with Fail set only reports that failure. Never throws.
+    # id (skipped), else a plan; a plan with Fail set only reports that failure. A request with
+    # kind 'prompt' gets a prompt plan (New-PromptPlan); one without kind is a switch. Never throws.
     param([Parameter(Mandatory)]$Request, [scriptblock]$Run)
     $id = [long]0
     if (-not [long]::TryParse([string](Get-Prop $Request @('id')), [ref]$id)) {
         try { Write-ReporterLog 'switch: request without a valid id skipped' } catch { }
         return $null
     }
-    $plan = @{ Id = $id; Fail = $null }
+    $plan = @{ Id = $id; Fail = $null; Kind = 'switch' }
+    $kind = Get-Prop $Request @('kind')
+    if ($null -eq $kind) { $kind = 'switch' }
+    if ($kind -isnot [string] -or $kind -cnotin 'switch', 'prompt') { $plan.Fail = 'bad_request'; return $plan }
+    if ($kind -ceq 'prompt') {
+        try { return (New-PromptPlan -Request $Request -Plan $plan -Run $Run) }
+        catch {
+            try { Write-ReporterLog ('switch {0}: {1}' -f $id, $_.Exception.GetType().Name) } catch { }
+            $plan.Fail = 'launch_error'
+            return $plan
+        }
+    }
     $sid = [string](Get-Prop $Request @('session_id'))
     $mode = [string](Get-Prop $Request @('mode'))
     $email = [string](Get-Prop $Request @('email'))
@@ -468,6 +571,13 @@ function New-SwitchPlan {
 function Save-PlanNotice {
     # The status-line notice of the session being moved (sign in, or just a new window).
     param([Parameter(Mandatory)][hashtable]$Plan, [datetime]$Now)
+    if ($Plan.Kind -eq 'prompt') {
+        # The new window runs in the same folder, so the notice names no folder to hide it in:
+        # Save-SessionPrompt drops it when the new window opens.
+        $notice = [string][char]0x26A0 + ' Joe sent a prompt to this session: it will reopen in a new window'
+        try { Save-SessionNotice -SessionId $Plan.SessionId -Text $notice -Until $Now.AddMinutes($script:NoticeMinutes) } catch { }
+        return
+    }
     $tail = if ($Plan.NeedsSignIn) { 'sign in when the new window opens' } else { 'it will reopen in a new window' }
     $notice = [string][char]0x26A0 + (' Joe is moving this session to {0}: {1}' -f $Plan.Label, $tail)
     try { Save-SessionNotice -SessionId $Plan.SessionId -Text $notice -Until $Now.AddMinutes($script:NoticeMinutes) -Folder $Plan.Target } catch { }
@@ -475,6 +585,7 @@ function Save-PlanNotice {
 
 function Get-PlanToast {
     param([Parameter(Mandatory)][hashtable]$Plan)
+    if ($Plan.Kind -eq 'prompt') { return ('Joe sent a prompt to "{0}". It will reopen in a new window.' -f $Plan.Title) }
     $tail = if ($Plan.NeedsSignIn) { 'Sign in when the new window opens.' } else { 'It will reopen in a new window.' }
     return ('Joe is moving "{0}" to {1}. {2}' -f $Plan.Title, $Plan.Label, $tail)
 }
@@ -491,11 +602,36 @@ function Invoke-SwitchWarning {
     try { & $Sleep $script:NoticeWaitSeconds } catch { }
 }
 
+function Complete-Prompt {
+    # Runs a prompt plan: stop of the old process, prompt file, session state, new window in the
+    # same folder, result. The prompt file is removed again if the window cannot be opened.
+    param([Parameter(Mandatory)][hashtable]$Plan, [scriptblock]$Call, [scriptblock]$Launch, [scriptblock]$Stop)
+    $t = $Plan.Transcript
+    $file = $null
+    try {
+        $stopped = try { & $Stop $Plan.SessionId } catch { 'still_running' }
+        if ([string]$stopped -eq 'still_running') { throw 'old process still running' }
+        $dir = Join-Path (Get-ReporterHome) 'prompts'
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        $file = Join-Path $dir ('{0}.txt' -f $Plan.Id)
+        [IO.File]::WriteAllText($file, $Plan.Prompt, (New-Object Text.UTF8Encoding $false))
+        Save-SessionPrompt -SessionId $Plan.SessionId -RequestId $Plan.Id -OpenedAt (Get-Date)
+        & $Launch $t.cwd (New-PromptResumeScript -SessionId $Plan.SessionId -Folder $Plan.Target -Cwd $t.cwd -PromptFile $file -Claude $Plan.Claude)
+    } catch {
+        try { Write-ReporterLog ('switch {0}: {1}' -f $Plan.Id, $_.Exception.GetType().Name) } catch { }
+        if ($file) { try { Remove-Item -LiteralPath $file -Force -ErrorAction Stop } catch { } }
+        Send-SwitchResult -Call $Call -Id $Plan.Id -Status 'failed' -Reason 'launch_error'
+        return
+    }
+    Send-SwitchResult -Call $Call -Id $Plan.Id -Status 'started'
+}
+
 function Complete-Switch {
     # Runs a plan: account folder refresh, stop of the old process, transcript copy, new window,
     # result. Never throws.
     param([Parameter(Mandatory)][hashtable]$Plan, [scriptblock]$Call, [scriptblock]$Launch, [scriptblock]$Stop)
     if ($Plan.Fail) { Send-SwitchResult -Call $Call -Id $Plan.Id -Status 'failed' -Reason $Plan.Fail; return }
+    if ($Plan.Kind -eq 'prompt') { Complete-Prompt -Plan $Plan -Call $Call -Launch $Launch -Stop $Stop; return }
     $t = $Plan.Transcript
     try {
         # A normal-folder target (switching back to the developer's own account) only gets the transcript.
@@ -560,10 +696,26 @@ function Test-LoginReportDue {
     } catch { return $true }
 }
 
+function Remove-StalePromptFiles {
+    # Prompt files a launch never read (the window failed to start, or was closed at once) are
+    # deleted after 60 minutes. Never throws.
+    param([datetime]$Now)
+    try {
+        $dir = Join-Path (Get-ReporterHome) 'prompts'
+        if (-not (Test-Path -LiteralPath $dir -PathType Container)) { return }
+        $cutoff = $Now.ToUniversalTime().AddMinutes(-$script:PromptFileMinutes)
+        foreach ($f in @(Get-ChildItem -LiteralPath $dir -Filter '*.txt' -File -Force -ErrorAction Stop)) {
+            if ($f.Extension -ine '.txt' -or $f.LastWriteTimeUtc -ge $cutoff) { continue }
+            try { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop } catch { }
+        }
+    } catch { }
+}
+
 function Invoke-SwitchPoll {
-    # One run of the scheduled task: fetch this PC's switch requests (one warning and wait for the
-    # whole batch), run them in order, and report
-    # sign-ins when the server asks (at most hourly) and once after any switch. Never throws.
+    # One run of the scheduled task: fetch this PC's switch and prompt requests (one warning and
+    # wait for the whole batch), run them in order, and report
+    # sign-ins when the server asks (at most hourly) and once after any switch. Then, when the
+    # server offers a reporter version Joe published, the approved self-update runs. Never throws.
     param(
         [scriptblock]$Call = { param($Rpc, $Body) Invoke-DeviceRpc -Rpc $Rpc -Body $Body },
         [datetime]$Now = (Get-Date),
@@ -571,8 +723,10 @@ function Invoke-SwitchPoll {
         [scriptblock]$Launch = { param($Cwd, $Script) Start-ResumeWindow -Cwd $Cwd -Script $Script },
         [scriptblock]$Notify = { param($Title, $Body) Show-SwitchToast -Title $Title -Body $Body },
         [scriptblock]$Sleep = { param($Seconds) Start-Sleep -Seconds $Seconds },
-        [scriptblock]$Stop = { param($SessionId) Stop-SessionProcess -SessionId $SessionId }
+        [scriptblock]$Stop = { param($SessionId) Stop-SessionProcess -SessionId $SessionId },
+        [scriptblock]$Update = { param($Offer, $Call) Invoke-ReporterUpdate -Offer $Offer -Call $Call -Folders (Get-NormalFolders) }
     )
+    Remove-StalePromptFiles -Now $Now
     try {
         try { $r = & $Call 'next_switch' @{} } catch { Write-ReporterLog ('switch poll: ' + $_.Exception.GetType().Name); return }
         $err = Get-Prop $r @('error')
@@ -581,12 +735,15 @@ function Invoke-SwitchPoll {
             Send-LoginReport -Call $Call -Run $Run -Now $Now
         }
         $requests = @(Get-Prop $r @('requests') | Where-Object { $null -ne $_ })
-        if ($requests.Count -eq 0) { return }
-        # Plan every request, warn the developer once for the whole batch, then run them in order.
-        $plans = @($requests | ForEach-Object { New-SwitchPlan -Request $_ -Run $Run } | Where-Object { $null -ne $_ })
-        Invoke-SwitchWarning -Plans $plans -Notify $Notify -Sleep $Sleep -Now $Now
-        foreach ($plan in $plans) { Complete-Switch -Plan $plan -Call $Call -Launch $Launch -Stop $Stop }
-        Send-LoginReport -Call $Call -Run $Run -Now $Now
+        if ($requests.Count -gt 0) {
+            # Plan every request, warn the developer once for the whole batch, then run them in order.
+            $plans = @($requests | ForEach-Object { New-SwitchPlan -Request $_ -Run $Run } | Where-Object { $null -ne $_ })
+            Invoke-SwitchWarning -Plans $plans -Notify $Notify -Sleep $Sleep -Now $Now
+            foreach ($plan in $plans) { Complete-Switch -Plan $plan -Call $Call -Launch $Launch -Stop $Stop }
+            Send-LoginReport -Call $Call -Run $Run -Now $Now
+        }
+        $offer = Get-Prop $r @('update')
+        if ($null -ne $offer) { & $Update $offer $Call }
     } catch {
         try { Write-ReporterLog ('switch poll error: ' + $_.Exception.GetType().Name) } catch { }
     }

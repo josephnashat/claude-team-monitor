@@ -19,7 +19,7 @@ function updateHelp() {
     h('p', null, 'Download the latest ZIP, unzip it, and open PowerShell in its reporter folder. Then run:'),
     commandBox('Update command', UPDATE_COMMAND),
     h('p', null, 'It reuses the saved settings, so you do not need a new device. If the PC was installed with -ConfigDir, add -ConfigDir "<folder>". Then restart Claude Code.'),
-    h('p', { class: 'muted' }, 'Reporter 1.1.0 or newer is needed for switching. This update turns it on.'));
+    h('p', { class: 'muted' }, 'Reporter 1.1.0 or newer is needed for switching, and 1.2.0 for sending prompts. PCs on an older reporter show the badge "Update the reporter" on the Overview and in Setup.'));
 }
 
 function switchHelp() {
@@ -50,6 +50,37 @@ function switchHelp() {
       h('li', null, 'Moving work between seats to keep going past limits is a grey area under Anthropic\'s terms. You accepted this risk.')));
 }
 
+function sessionTableHelp() {
+  return card('The session table',
+    h('p', null, 'On the Overview, each account row shows ', h('strong', null, 'N sessions ▾'), '. Press it to see that account\'s sessions with a tick box each. The account page has the same table. The boxes work per account.'),
+    h('p', null, 'A grey row cannot be picked, and says why: busy working, update the reporter on this PC, moved to another account, switch in progress, or account at limit (switch it instead).'),
+    h('ul', null,
+      h('li', null, h('strong', null, 'Switch selected (n)'), ' moves the ticked sessions to another account. Only one PC at a time.'),
+      h('li', null, h('strong', null, 'Send prompt to selected (n)'), ' sends a message to the ticked sessions.'),
+      h('li', null, 'In the account list, an account that needs a sign-in shows only Send to developer. A limit that already ended shows "5h reset" or "week reset".')));
+}
+
+function promptHelp() {
+  return card('Send a prompt',
+    h('p', null, 'Tick sessions, press ', h('strong', null, 'Send prompt to selected (n)'), ', type your message (up to 2000 characters) and press Send prompt.'),
+    h('p', null, 'The developer sees a pop-up and has 30 seconds. Then that session\'s Claude Code window closes and reopens with your prompt. The first answer shows in the table: "Prompt sent ... → answered ..." (open it to read).'),
+    h('ul', null,
+      h('li', null, 'The prompt and the answer are kept for 7 days. Nothing else from the conversation is stored.'),
+      h('li', null, 'Telegram only says 💬 answered, ⚠️ failed or ⌛ expired. It never shows the text.'),
+      h('li', null, 'The PC needs reporter 1.2.0 and Claude Code installed with the standard installer (claude.exe). With an npm install, prompts cannot arrive (switching still works).'),
+      h('li', null, 'An account at its limit cannot take a prompt. Switch the session instead.')));
+}
+
+function publishHelp() {
+  return card('Publish a reporter update',
+    h('p', null, 'PCs only install updates you approve. Pushing code to every PC needs both GitHub and this dashboard, so a stolen password for just one of them is not enough.'),
+    h('ol', null,
+      h('li', null, 'On the PC with the code, run ', code('tools/release-reporter.ps1 -Version x.y.z'), '. It checks the version, tags and pushes it, then prints Version and SHA-256.'),
+      h('li', null, 'Go to Setup, then Reporter updates. Paste both and press Publish.'),
+      h('li', null, 'Within about a minute the PCs update. Telegram says ⬆️ updated or ⚠️ failed.')),
+    h('p', { class: 'muted' }, 'Every PC needs one manual update to 1.2.0 first (the update command above). After that, updates arrive by themselves.'));
+}
+
 function notifyHelp() {
   return card('Notify Joe from Claude Code',
     h('p', null, 'Developers can message you from inside Claude Code:'),
@@ -74,5 +105,5 @@ function removeHelp() {
 export function renderHelp(main) {
   stopPage();
   main.replaceChildren(h('h1', null, 'Help'),
-    installHelp(), updateHelp(), switchHelp(), notifyHelp(), warningsHelp(), removeHelp());
+    installHelp(), updateHelp(), switchHelp(), sessionTableHelp(), promptHelp(), publishHelp(), notifyHelp(), warningsHelp(), removeHelp());
 }

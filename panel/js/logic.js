@@ -26,7 +26,7 @@ export function liveState(sessions, now, idleAlertHours = 3) {
 
 function fmtWhen(ts) {
   return new Date(ms(ts)).toLocaleString('en-US', {
-    weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false,
+    weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   }).replace(',', '');
 }
 
@@ -111,6 +111,20 @@ export function semverLt(a, b) {
   const [x, y] = [parts(a), parts(b)];
   for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0);
   return false;
+}
+
+// Latest reporter version assumed when no release is published yet.
+export const FALLBACK_REPORTER_VERSION = '1.2.0';
+
+// The published version from a reporter_release query result; a failed or empty load gives the fallback.
+export function latestReporterVersion(release) {
+  return (release && !release.error && release.data?.version) || FALLBACK_REPORTER_VERSION;
+}
+
+// True when a device's reporter is older than the published version; no version means too old.
+export function needsUpdate(deviceVersion, latest) {
+  if (!latest) return false;
+  return !deviceVersion || semverLt(deviceVersion, latest);
 }
 
 // Demand view data for one period from demand_summary() rows ({ days, kind, key, n }).
@@ -296,4 +310,92 @@ export function switchStatusText(req, label) {
     case 'cancelled': return 'Cancelled';
     default: return String(req?.status ?? '');
   }
+}
+
+// ---- Session table ----
+
+const PROMPT_MIN_VERSION = '1.2.0';
+const OPEN_STATUSES = new Set(['pending', 'picked_up', 'started', 'needs_sign_in']);
+const updateReporter = 'update the reporter on this PC';
+
+const accountLabel = (accountsById, id) => {
+  const a = accountsById instanceof Map ? accountsById.get(id) : accountsById?.[id];
+  return a?.label ?? 'another account';
+};
+
+// Why a row cannot be selected for a switch (or a prompt, with minVersion/limit), else null.
+// An open prompt never blocks a switch (the switch replaces it); it blocks another prompt.
+function blockReason(session, device, ctx, minVersion, forPrompt) {
+  const { now, idleAlertHours = 3, sessions = [], requests = [], accountsById, blockedAccountIds } = ctx || {};
+  const mine = requests.filter((r) => r.device_id === session.device_id && r.session_id === session.session_id);
+  const latestSwitch = mine.filter((r) => r.kind !== 'prompt')
+    .reduce((a, r) => (!a || ms(r.updated_at ?? 0) >= ms(a.updated_at ?? 0) ? r : a), null);
+  if (movedAway(session, sessions, latestSwitch)) {
+    const newer = sessions.find((o) => o !== session && o.id !== session.id
+      && o.device_id === session.device_id && o.session_id === session.session_id
+      && o.account_id !== session.account_id && ms(o.last_seen_at) > ms(session.last_seen_at));
+    return `moved to ${accountLabel(accountsById, newer ? newer.account_id : latestSwitch.to_account)}`;
+  }
+  if (mine.some((r) => OPEN_STATUSES.has(r.status) && (forPrompt || r.kind !== 'prompt'))) return 'switch in progress';
+  const staleMs = 2 * (Number(idleAlertHours) || 3) * HOUR;
+  const busy = session.state === 'working'
+    && (session.last_working_at == null || ms(now) - ms(session.last_working_at) <= staleMs);
+  if (busy) return 'busy working';
+  if (forPrompt && (blockedAccountIds instanceof Set ? blockedAccountIds.has(session.account_id)
+    : (blockedAccountIds || []).includes(session.account_id))) return 'account at limit: switch it instead';
+  if (!device?.reporter_version || semverLt(device.reporter_version, minVersion)) return updateReporter;
+  return null;
+}
+
+export function rowBlockReason(session, device, ctx) {
+  return blockReason(session, device, ctx, SWITCH_MIN_VERSION, false);
+}
+
+export function promptBlockReason(session, device, ctx) {
+  return blockReason(session, device, ctx, PROMPT_MIN_VERSION, true);
+}
+
+// Cancel is offered for a switch while pending, for a prompt until it ends (cancel_switch matches).
+export function cancellable(req) {
+  if (!req) return false;
+  return req.kind === 'prompt' ? ['pending', 'picked_up', 'started'].includes(req.status) : req.status === 'pending';
+}
+
+// HH:MM on a 24-hour clock; hourCycle h23 never renders midnight as 24:05 (hour12: false can).
+export const HM_OPTIONS = Object.freeze({ hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+export function clockHM(ts) {
+  return ts == null ? '' : new Date(ms(ts)).toLocaleTimeString('en-US', HM_OPTIONS);
+}
+
+export function limitText(pct, resetsAt, now, name) {
+  if (pct == null) return `${name} -`;
+  if (resetsAt != null && ms(resetsAt) < ms(now)) return `${name} reset`;
+  return `${name} ${pct}%`;
+}
+
+export function promptStatusText(req) {
+  switch (req?.status) {
+    case 'pending': return 'Prompt waiting for the PC…';
+    case 'picked_up': return 'PC is opening the session…';
+    case 'started': return 'Waiting for the answer…';
+    case 'answered': {
+      const t = req.answered_at ?? req.updated_at;
+      return `Answered ${clockHM(t)}`;
+    }
+    case 'failed': return `Prompt failed: ${req.reason || 'unknown'}`;
+    case 'expired': return 'Prompt expired';
+    case 'cancelled': return 'Cancelled';
+    default: return String(req?.status ?? '');
+  }
+}
+
+// Accounts with a 5-hour or weekly window at 100% and a future reset (as account_blocked() reads
+// account_status; unresolved limit events are left to the server, which refuses those too).
+export function atLimitAccountIds(statusRows, now) {
+  const out = new Set();
+  const hit = (pct, resetsAt) => pct != null && pct >= 100 && resetsAt != null && ms(resetsAt) > ms(now);
+  for (const s of statusRows || []) {
+    if (hit(s.five_hour_pct, s.five_hour_resets_at) || hit(s.seven_day_pct, s.seven_day_resets_at)) out.add(s.account_id);
+  }
+  return out;
 }
