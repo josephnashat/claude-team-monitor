@@ -29,7 +29,10 @@ function messagesHelp() {
       h('li', null, 'Press ', h('strong', null, 'Cancel'), ' on a message to take it back while it is still open.'),
       h('li', null, 'Badges: Sent, Seen, Replied, Done, Cancelled, Expired. A message nobody answers expires after 3 days. Text is removed after 7 days.'),
       h('li', null, 'The PC needs reporter 1.3.0 or newer. Otherwise the page says "Update the reporter on this PC first".'),
-      h('li', null, 'Messages never start Claude and use no Claude usage. The window tells the developer never to type a password or sign-in code.')));
+      h('li', null, 'Messages never start Claude and use no Claude usage.'),
+      h('li', null, h('strong', null, 'Never send passwords or sign-in codes in a message. Send codes by phone.'), ' The window also tells the developer never to type one.'),
+      h('li', null, h('code', null, '/notify-joe'), ' messages from developers also show on the Messages page, under that PC.')),
+    h('p', null, h('strong', null, 'What the developer sees: '), 'a window called "Message from Joe" with your text, a box to reply, and the buttons Send reply, Done and Later. Later hides it for 30 minutes. Replies come to you here and on Telegram.'));
 }
 
 function sessionTableHelp() {
@@ -37,7 +40,8 @@ function sessionTableHelp() {
     h('p', null, 'On the Overview, each account row shows ', h('strong', null, 'N sessions ▾'), '. Press it to see that account\'s sessions with a tick box each. The account page has the same table.'),
     h('ul', null,
       h('li', null, h('strong', null, 'Message'), ' on a row writes to that session\'s PC about that session.'),
-      h('li', null, h('strong', null, 'Ask developer to switch (n)'), ' asks the developer to move the ticked sessions to another account. Pick the account and check the text. The developer moves the session by hand. Nothing switches automatically.'),
+      h('li', null, h('strong', null, 'Ask developer to switch (n)'), ' asks the developer to move the ticked sessions to another account. Pick the account and check the text. Nothing switches automatically.'),
+      h('li', null, 'A switch message shows the developer 4 steps and a ', h('strong', null, 'Prepare switch'), ' button. It copies the conversation to the new account\'s folder and puts the command on the clipboard. The developer closes the old session first, then runs the command in a new window. Prepare switch refuses while the old session is still running.'),
       h('li', null, 'A grey row cannot be picked, and says why (for example, update the reporter on this PC first).')));
 }
 
@@ -67,7 +71,7 @@ function warningsHelp() {
 
 function removeHelp() {
   return card('Remove an account login from a PC',
-    h('p', null, 'Switching never deletes logins. To remove one by hand, open PowerShell on that PC and run this (put the account label in place of <label>):'),
+    h('p', null, 'Logins stay on the PC until you remove them. To remove one by hand, open PowerShell on that PC and run this (put the account label in place of <label>):'),
     commandBox('Remove login command', REMOVE_LOGIN_COMMAND),
     h('p', null, 'The last part clears the setting again, so Claude Code in that window uses the normal login afterwards. Then delete the folder ', code('%USERPROFILE%\\.claude-accounts\\<label>'), '.'));
 }

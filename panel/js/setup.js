@@ -144,7 +144,7 @@ function installSection() {
       h('li', null, 'Run this command. It reuses the saved settings, so no device token is needed:'),
       ),
     commandBox('Update command', UPDATE_COMMAND),
-    h('p', { class: 'muted' }, 'If that computer was installed with -ConfigDir, add -ConfigDir "<folder>". Then restart Claude Code. Updating to reporter 1.1.0 also turns on account switching for that computer.'));
+    h('p', { class: 'muted' }, 'If that computer was installed with -ConfigDir, add -ConfigDir "<folder>". Then restart Claude Code. Reporter 1.3.0 or newer is needed for messages.'));
 }
 
 let issued = null; // plain token; held in memory only while this page is open

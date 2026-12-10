@@ -123,46 +123,32 @@ Good to know:
 - The **Notifications** list on the Overview shows the last 7 days.
 - The cost figure in **Usage this week** is an estimate, not a bill.
 
-## 9. Switch a session to another account
+## 9. Messages to developers
 
-When a session stops at its account's usage limit, press **Switch** on it in the panel (or **Switch these N** on an account's group) and pick a free account. The list is grouped as **Ready now**, **Needs a sign-in on the PC once**, and **Not available**. The same conversation carries on in a new window, in the same project folder.
+Use this to write to the developer on a PC. It replaces the old "Auto switch" and "Send prompt". Nothing is closed or restarted on the PC any more.
 
-- **Auto switch:** if that PC already has the account's login, nobody has to do anything. If not, it automatically asks the developer, like the next option.
-- **Send to developer:** the developer sees a Windows pop-up and a notice in the status line. 30 seconds later the stuck window closes and the conversation reopens in a new window. If needed, Anthropic's normal sign-in appears and the developer signs in once.
+- Open **Messages** in the panel. Each PC has a card with the conversation, a send box (choose **Task** or **Note**, up to 1000 characters) and a **Refresh** button.
+- There is also a **Message** button on each session row (Overview and account pages) and on each device in Setup.
+- The developer sees a small window "Message from Joe" on that PC with a reply box and the buttons **Send reply**, **Done** and **Later** (hides it for 30 minutes).
+- Badges: Sent, Seen, Replied, Done, Cancelled, Expired. Press **Cancel** to take back a message that is still open.
+- Replies show in the conversation and come to you on Telegram.
+- `/notify-joe` messages from developers also appear on the Messages page.
+- A message nobody answers expires after 3 days. The text is deleted after 7 days.
+- Messages never start Claude, use no tokens, and add no extra network traffic (the PC already checks once a minute).
 
-Telegram tells you what happens: 🔁 switching, 🔑 waiting for a sign-in, ✅ done, ⚠️ failed (or signed in to the wrong account), ⌛ expired.
+**Never send passwords or sign-in codes in a message. Send codes by phone.** The window also warns the developer not to type one.
 
-**First sign-in per account per PC.** Each account gets its own folder on that PC: `%USERPROFILE%\.claude-accounts\<label>`. The developer signs in there once, then the PC remembers it. The monitor never sees passwords or sign-in codes.
+**Update every PC to reporter 1.3.0.** Run the update command from step 8 in the downloaded `reporter` folder: `powershell -ExecutionPolicy Bypass -File install.ps1` (add `-ConfigDir "<folder>"` if that PC was installed with one), or publish 1.3.0 in **Setup**, **Reporter updates** (see section 10) and the PCs update themselves. PCs on an older version show "Update the reporter on this PC first".
 
-**Update every PC to reporter 1.2.0.** Switching needs 1.1.0 or newer and sending prompts needs 1.2.0. Run the update command from step 8 in the downloaded `reporter` folder: `powershell -ExecutionPolicy Bypass -File install.ps1` (add `-ConfigDir "<folder>"` if that PC was installed with one). It also sets up the "ClaudeMonitor switch" scheduled task. PCs on an older version show "Update the reporter on this PC".
+### Ask developer to switch
 
-### The session table
+When a session is stuck at its account's limit, tick it in the session table (Overview: press **N sessions ▾**; the account page has the same table), press **Ask developer to switch (n)**, pick the account and check the text. Tick sessions from one PC only. This sends a message. Nothing switches by itself.
 
-On the Overview, each account row shows **N sessions ▾**. Press it to open the session table for that account. The account's own page has the same table. Tick the sessions you want (the boxes work per account). A row that cannot be picked is greyed out with a reason: `busy working`, `update the reporter on this PC`, `moved to <label>`, `switch in progress`, or `account at limit: switch it instead`.
+The developer sees 4 steps and a **Prepare switch** button. It copies the conversation to that account's folder (`%USERPROFILE%\.claude-accounts\<label>`) and puts the command on the clipboard. The developer closes the old session, then pastes the command in a new window. Prepare switch refuses while the old session is still running. The first time on a PC, the developer signs in to that account once. The monitor never sees passwords or sign-in codes.
 
-- **Switch selected (n)** moves the ticked sessions to another account. Switching works on one PC at a time, so tick sessions from one PC only.
-- **Send prompt to selected (n)** sends a message to the ticked sessions (see below).
-- In the switch list, an account that needs a sign-in shows only **Send to developer**. A limit that has already reset shows "5h reset" or "week reset".
-- The badge **Update the reporter** shows on the Overview and in Setup next to a PC that runs an older reporter than the one you published.
+A session row that cannot be picked is greyed out with a reason, for example `update the reporter on this PC`.
 
-### Send a prompt
-
-Use this to tell a running session what to do next, from the panel.
-
-1. Tick one or more sessions, press **Send prompt to selected (n)**, type the message (up to 2000 characters) and press **Send prompt**.
-2. The developer gets a Windows pop-up and a notice in the status line. 30 seconds later that session's Claude Code window is closed and reopened with your prompt.
-3. When Claude gives its first answer, it appears in the session table: "Prompt sent ... → answered ...". Open it to read the prompt and the answer.
-
-Telegram only says 💬 answered, ⚠️ failed or ⌛ expired. It never contains the prompt or the answer.
-
-Privacy: the prompt and the answer are kept for 7 days and then deleted. Nothing else from the conversation is ever stored.
-
-Rules:
-- The PC needs reporter 1.2.0 and Claude Code installed with the standard installer (`claude.exe`). A Claude Code installed with npm cannot receive prompts (switching still works).
-- An account that is at its limit cannot take a prompt. Switch the session instead.
-- If the account is not signed in on that PC, the prompt fails with a "not signed in" reason.
-
-**Remove an account login from a PC.** Uninstalling never deletes these folders. To remove one, run in PowerShell:
+**Remove an account login from a PC.** Uninstalling never deletes the folders in `%USERPROFILE%\.claude-accounts`. To remove one, run in PowerShell:
 
 ```
 $env:CLAUDE_CONFIG_DIR="$env:USERPROFILE\.claude-accounts\<label>"; claude auth logout; Remove-Item Env:CLAUDE_CONFIG_DIR
@@ -171,8 +157,6 @@ $env:CLAUDE_CONFIG_DIR="$env:USERPROFILE\.claude-accounts\<label>"; claude auth 
 The last part clears the setting again, so Claude Code in that PowerShell window uses your normal login afterwards. Then delete the folder `%USERPROFILE%\.claude-accounts\<label>`.
 
 **Limits:**
-- The stuck window's Claude Code is closed. If it ran in a Windows Terminal tab, the tab stays open with a plain prompt and can be closed.
-- If Claude asks to approve something, the new window waits for a person.
 - Logins end after a while; then that account needs a sign-in again on that PC.
 - Moving work between seats to keep going past limits is a grey area under Anthropic's terms. Use it knowing that.
 
@@ -186,13 +170,14 @@ After 1.2.0, PCs can update themselves, but only when you approve a version. Thi
 2. In the panel open **Setup**, **Reporter updates**, paste the Version and the SHA-256 and press **Publish**.
 3. Within about a minute each PC downloads the release, checks the SHA-256, installs it and Telegram says ⬆️ updated, or ⚠️ failed with a reason. A failed version is tried again after an hour.
 
-**One manual update first.** Every PC must be updated to 1.2.0 by hand once (the update command in step 8). After that, updates arrive by themselves.
+**One manual update first.** Every PC must be updated to 1.2.0 or newer by hand once (the update command in step 8). After that, updates arrive by themselves.
 
 ## 11. Troubleshooting
 
 - **The panel does not load or says it cannot reach the database:** free Supabase projects pause after a week without use. Open the Supabase dashboard and press **Restore project**, wait a few minutes, and reload.
 - **"Unidentified account" or a device shows no account:** the Claude account email is not in the list in Setup (or has a typo). Add it, or fix it. Make sure the user is logged in to Claude Code with that account.
 - **Nothing appears for a computer:** read the reporter log at `%LOCALAPPDATA%\ClaudeMonitor\reporter.log`. Errors such as "send failed" usually mean a wrong URL or key, no internet, or a revoked device. Create a new device and re-run the install command.
+- **The message window did not appear:** the PC may be off or locked (it shows when the PC is back and unlocked). Check that the reporter is 1.3.0 or newer (Setup shows each PC's version) and update it if not. If the scheduled task "ClaudeMonitor switch" is missing, run the update command (`install.ps1`) again to reinstall it.
 - **Login code rejected:** check that your computer clock is correct.
 
 ## 12. For developers
