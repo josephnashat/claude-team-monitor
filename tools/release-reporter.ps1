@@ -75,7 +75,7 @@ try {
                "version = excluded.version, sha256 = excluded.sha256, published_at = excluded.published_at, " +
                "published_by = excluded.published_by returning version, sha256"
         Push-Location $repo
-        try { & npx.cmd supabase db query --remote $sql } finally { Pop-Location }
+        try { & npx.cmd supabase db query --remote --yes $sql } finally { Pop-Location }
         if ($LASTEXITCODE -ne 0) { throw 'Publishing to the database failed: enter the values above in Setup -> Reporter updates.' }
         Write-Host 'Published: the PCs will update on their next check (within a minute or so).'
     }
