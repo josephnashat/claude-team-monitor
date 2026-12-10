@@ -15,9 +15,15 @@ if ($null -eq $msg) { exit 0 }
 
 Save-MessageWindowPid
 try {
-    Add-Type -AssemblyName System.Windows.Forms
-    Add-Type -AssemblyName System.Drawing
-    [Windows.Forms.Application]::EnableVisualStyles()
+    try {
+        Add-Type -AssemblyName System.Windows.Forms
+        Add-Type -AssemblyName System.Drawing
+        [Windows.Forms.Application]::EnableVisualStyles()
+    } catch {
+        # No UI available: hide this message for 30 minutes instead of restarting every minute.
+        try { Save-MessageLater -Id $Id -Now ([datetime]::UtcNow) } catch { }
+        throw
+    }
 
     $isSwitch = ($msg.kind -ceq 'switch' -and $msg.session_id -and $msg.email -and $msg.label)
     $height = if ($isSwitch) { 660 } else { 440 }
@@ -180,6 +186,12 @@ try {
         }
     }.GetNewClosure())
     $watch.Start()
+
+    # X behaves like Later (buttons set $state.closing first, so they are not affected).
+    $form.Add_FormClosing({
+        param($s, $e)
+        $null = Save-MessageLaterOnClose -Id $Id -Closing ([bool]$state.closing) -CloseReason ([string]$e.CloseReason) -Now ([datetime]::UtcNow)
+    }.GetNewClosure())
 
     $form.Add_Shown({
         Show-SwitchToast -Title 'Message from Joe' -Body 'Open the window to read it.'

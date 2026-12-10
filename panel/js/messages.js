@@ -19,7 +19,7 @@ const KIND_TEXT = { task: 'Task', note: 'Note', switch: 'Switch account' };
 const errorLine = (e) => h('p', { class: 'error', role: 'alert' }, e?.message || String(e));
 
 // Text box with a live count and a Send button. send(kind, text) must throw on failure.
-// `kinds` are the selectable kinds; onSent() runs after a successful send.
+// onSent() runs after a successful send.
 function sendBox({ send, onSent, initialText = '' }) {
   const kind = h('select', { 'aria-label': 'Kind' },
     h('option', { value: 'task' }, 'Task'), h('option', { value: 'note' }, 'Note'));
@@ -207,7 +207,7 @@ export function openSwitchAskDialog(sessionRowIds, onDone) {
     };
     const choose = (a) => {
       target = a;
-      for (const s of rows) if (!edited.has(s.id)) boxes.get(s.id).value = switchMessageText(s.name, a.label);
+      for (const s of rows) if (!edited.has(s.id) && !status.get(s.id).ok) boxes.get(s.id).value = switchMessageText(s.name, a.label);
       ready();
     };
 
@@ -227,6 +227,9 @@ export function openSwitchAskDialog(sessionRowIds, onDone) {
 
     sendBtn.addEventListener('click', async () => {
       sendBtn.disabled = true;
+      const chosen = target; // fixed for this whole send
+      const setPicker = (off) => { for (const i of picker.querySelectorAll('input')) i.disabled = off; };
+      setPicker(true);
       for (const s of rows) {
         const st = status.get(s.id);
         if (st.ok) continue;
@@ -235,7 +238,7 @@ export function openSwitchAskDialog(sessionRowIds, onDone) {
         st.line.textContent = 'Sending...';
         const { error: e } = await db.rpc('send_message', {
           p_device: s.device_id, p_kind: 'switch', p_text: boxes.get(s.id).value.trim(),
-          p_account: target.id, p_session: s.session_id,
+          p_account: chosen.id, p_session: s.session_id,
         });
         if (!dlg.isConnected) return;
         if (e) {
@@ -249,7 +252,8 @@ export function openSwitchAskDialog(sessionRowIds, onDone) {
           changed();
         }
       }
-      // Failed sessions can be sent again; sent ones stay locked.
+      // Failed sessions can be sent again; sent ones stay locked, and so does the account once any went.
+      if (!rows.some((s) => status.get(s.id).ok)) setPicker(false);
       ready();
     });
 

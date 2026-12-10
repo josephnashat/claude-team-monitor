@@ -130,7 +130,7 @@ begin
     perform enqueue_alert('message:' || m.id, E'\U0001F4AC ' || dev.name || ' replied: ' || v_reply);
   else
     update messages set done_at = now(), seen_at = coalesce(seen_at, now()) where id = m.id;
-    v_time := to_char(m.created_at at time zone (select summary_tz from settings where id = 1), 'HH24:MI');
+    v_time := to_char(m.created_at at time zone safe_tz((select summary_tz from settings where id = 1)), 'HH24:MI');
     perform enqueue_alert('message:' || m.id, E'✅ ' || dev.name || ' marked done: ' || m.kind
       || ' message from ' || v_time);
   end if;

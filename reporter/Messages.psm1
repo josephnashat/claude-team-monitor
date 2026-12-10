@@ -60,6 +60,14 @@ function Save-MessageLater {
     [IO.File]::WriteAllText((Join-Path $dir ('{0}.later' -f $Id)), $Now.ToUniversalTime().ToString('o'), (New-Object Text.UTF8Encoding $false))
 }
 
+function Save-MessageLaterOnClose {
+    # Closing the window with X (not through a button) behaves like Later, so the poll does not
+    # reopen it a minute later. Returns $true when it wrote the later file.
+    param([Parameter(Mandatory)][long]$Id, [bool]$Closing, [string]$CloseReason, [Parameter(Mandatory)][datetime]$Now)
+    if ($Closing -or $CloseReason -ne 'UserClosing') { return $false }
+    try { Save-MessageLater -Id $Id -Now $Now; return $true } catch { return $false }
+}
+
 function Remove-MessageFiles {
     param([Parameter(Mandatory)][long]$Id)
     $dir = Get-MessageDir
@@ -212,4 +220,4 @@ function Get-MessageKindLabel {
     }
 }
 
-Export-ModuleMember -Function Get-MessageDir, Sync-Messages, Read-MessageFile, Save-MessageLater, Remove-MessageFiles, Test-MessageWindowRunning, Start-MessageWindow, Save-MessageWindowPid, Remove-MessageWindowPid, Send-MessageSeen, Send-MessageReply, Get-MessageKindLabel
+Export-ModuleMember -Function Get-MessageDir, Sync-Messages, Read-MessageFile, Save-MessageLater, Save-MessageLaterOnClose, Remove-MessageFiles, Test-MessageWindowRunning, Start-MessageWindow, Save-MessageWindowPid, Remove-MessageWindowPid, Send-MessageSeen, Send-MessageReply, Get-MessageKindLabel

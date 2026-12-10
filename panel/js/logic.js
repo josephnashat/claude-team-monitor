@@ -114,7 +114,7 @@ export function semverLt(a, b) {
 }
 
 // Latest reporter version assumed when no release is published yet.
-export const FALLBACK_REPORTER_VERSION = '1.2.0';
+export const FALLBACK_REPORTER_VERSION = '1.3.0';
 
 // The published version from a reporter_release query result; a failed or empty load gives the fallback.
 export function latestReporterVersion(release) {

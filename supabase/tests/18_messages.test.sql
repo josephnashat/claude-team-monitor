@@ -2,7 +2,7 @@ begin;
 create extension if not exists pgtap;
 \ir support/helpers.inc
 
-select plan(74);
+select plan(75);
 
 select tests.make_admin() as admin_id \gset
 select tests.make_account('Main S', 'src@example.test', 'main') as acc_s \gset
@@ -117,8 +117,17 @@ select is(message_reply(:'tok1', :m4, null, true), 'ok', 'done: ok without a rep
 reset role;
 select is((select done_at is not null and reply is null and replied_at is null from messages where id = :m4), true, 'done: done_at set, no reply');
 select is((select message from alerts where key = 'message:' || :m4),
-  E'✅ pc-1 marked done: task message from ' || to_char((select created_at from messages where id = :m4) at time zone 'UTC', 'HH24:MI'),
+  E'✅ pc-1 marked done: task message from ' || to_char((select created_at from messages where id = :m4) at time zone safe_tz((select summary_tz from settings where id = 1)), 'HH24:MI'),
   'done: alert text');
+-- An invalid summary time zone must not roll back the done click.
+select tests.as_user(:'admin_id', 'aal2');
+select send_message(:'dev2', 'task', 'tz check') as m_tz \gset
+reset role;
+update settings set summary_tz = 'Not/AZone' where id = 1;
+select tests.as_anon();
+select is(message_reply(:'tok2', :m_tz, null, true), 'ok', 'done: invalid summary_tz does not fail');
+reset role;
+update settings set summary_tz = 'UTC' where id = 1;
 select tests.as_anon();
 select is(message_reply(:'tok1', :m1, 'late', false), 'closed', 'reply: cancelled message is closed');
 select is(message_reply(:'tok1', :m1, 'late', true), 'closed', 'reply: cancelled message is closed (done)');

@@ -48,6 +48,13 @@ Describe 'messages' {
         [IO.File]::WriteAllText((Join-Path $script:dir '5.json'), '{not json', (New-Object Text.UTF8Encoding $false))
         Read-MessageFile -Id 5 | Should -BeNullOrEmpty
     }
+    It 'Save-MessageLaterOnClose hides the message only for a user close (X), not for button closes' {
+        Save-MessageLaterOnClose -Id 7 -Closing $true -CloseReason 'UserClosing' -Now $script:now | Should -BeFalse
+        Save-MessageLaterOnClose -Id 7 -Closing $false -CloseReason 'FormOwnerClosing' -Now $script:now | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $script:dir '7.later') | Should -BeFalse
+        Save-MessageLaterOnClose -Id 7 -Closing $false -CloseReason 'UserClosing' -Now $script:now | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $script:dir '7.later') | Should -BeTrue
+    }
     It 'removes the files (and the later file) of a message no longer in the list, and keeps others' {
         Invoke-Sync @((New-Msg -Id 1), (New-Msg -Id 2))
         Save-MessageLater -Id 1 -Now $script:now
