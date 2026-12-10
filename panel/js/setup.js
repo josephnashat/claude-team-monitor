@@ -237,7 +237,17 @@ function deviceRow(v, now, refresh) {
   };
   const showButton = () => cell.replaceChildren(h('button', { type: 'button', onclick: askConfirm }, 'Revoke'), status);
   const signedIn = v.revoked_at ? null : signedInText(v, now);
-  if (v.revoked_at) cell.append(h('span', { class: 'muted' }, `revoked ${ago(v.revoked_at, now)}`));
+  const askDelete = () => {
+    cell.replaceChildren(h('span', null, `Delete ${v.name}? Its past sessions stay, shown as "unknown device". `),
+      h('button', { type: 'button', onclick: async (e) => {
+        const ok = await act(status, async () => check(await db.rpc('delete_device', { p_id: v.id })), 'Deleted.', e.currentTarget);
+        if (ok) refresh();
+      } }, 'Confirm delete'),
+      ' ', h('button', { type: 'button', class: 'link', onclick: showRevoked }, 'Cancel'), status);
+  };
+  const showRevoked = () => cell.replaceChildren(h('span', { class: 'muted' }, `revoked ${ago(v.revoked_at, now)} `),
+    h('button', { type: 'button', onclick: askDelete }, 'Delete'), status);
+  if (v.revoked_at) showRevoked();
   else showButton();
   return h('tr', null,
     h('td', { 'data-label': 'Device' }, h('strong', null, v.name), signedIn ? h('small', null, signedIn) : null),
