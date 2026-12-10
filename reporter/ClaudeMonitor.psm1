@@ -320,6 +320,32 @@ function Get-SessionProcess {
     return @{ pid = [int]$st['process_pid']; started = [string]$st['process_started'] }
 }
 
+function Test-SavedProcess {
+    # True when the recorded PID still names a process with the recorded start time
+    # (a reused PID does not count).
+    param([Parameter(Mandatory)]$Saved, [Parameter(Mandatory)][scriptblock]$GetProcess)
+    try {
+        $p = & $GetProcess $Saved.pid
+        if (-not $p) { return $false }
+        $now = ConvertTo-ProcessStart $p.CreationDate
+        if (-not $now) { return $false }
+        $a = [datetime]::Parse($now, $null, [Globalization.DateTimeStyles]::RoundtripKind)
+        $b = [datetime]::Parse($Saved.started, $null, [Globalization.DateTimeStyles]::RoundtripKind)
+        return ($a.ToUniversalTime().Ticks -eq $b.ToUniversalTime().Ticks)
+    } catch { return $false }
+}
+
+function Test-SessionRunning {
+    # True while the session's recorded Claude Code process is still running.
+    param(
+        [Parameter(Mandatory)][string]$SessionId,
+        [scriptblock]$GetProcess = { param($ProcId) Get-ProcessInfo -ProcId $ProcId }
+    )
+    $saved = Get-SessionProcess -SessionId $SessionId
+    if (-not $saved) { return $false }
+    return (Test-SavedProcess -Saved $saved -GetProcess $GetProcess)
+}
+
 function Stop-SessionProcess {
     # Stops the session's Claude Code process, but only if the PID still belongs to the process that
     # was recorded (same creation time): a reused PID is never touched.
@@ -332,17 +358,7 @@ function Stop-SessionProcess {
     )
     $saved = Get-SessionProcess -SessionId $SessionId
     if (-not $saved) { return 'not_running' }
-    $isSame = {
-        try {
-            $p = & $GetProcess $saved.pid
-            if (-not $p) { return $false }
-            $now = ConvertTo-ProcessStart $p.CreationDate
-            if (-not $now) { return $false }
-            $a = [datetime]::Parse($now, $null, [Globalization.DateTimeStyles]::RoundtripKind)
-            $b = [datetime]::Parse($saved.started, $null, [Globalization.DateTimeStyles]::RoundtripKind)
-            return ($a.ToUniversalTime().Ticks -eq $b.ToUniversalTime().Ticks)
-        } catch { return $false }
-    }
+    $isSame = { Test-SavedProcess -Saved $saved -GetProcess $GetProcess }
     if (-not (& $isSame)) { return 'not_running' }
     try { & $Stop $saved.pid } catch { }
     $deadline = (Get-Date).AddSeconds($WaitSeconds)
@@ -714,4 +730,4 @@ function Add-PromptAnswerToOutbox {
 }
 
 
-Export-ModuleMember -Function Save-SessionNotice, Save-SessionPrompt, Get-SessionNotice, Find-ClaudeProcess, Save-SessionProcess, Get-SessionProcess, Stop-SessionProcess, Save-SessionAccount, Get-SessionAccount, Get-ConfigDirKey, Get-ConfigDirEntries, Resolve-ClaudeConfigDir, Get-PreviousStatusline, Get-Prop, Get-ProcessInfo, ConvertTo-ProcessStart, Invoke-ReportCall, Invoke-RpcCall, Send-OutboxPayload, Get-LastAssistantText, Add-PromptAnswerToOutbox, Get-ClaudeAccount, Get-GitBranch, Get-DeviceContext, New-ReportPayload, Test-ShouldSend, Write-ReporterLog, Get-ReporterVersion, Get-ReporterHome, Read-ReporterConfig, Read-StdinJson, Add-ReportToOutbox
+Export-ModuleMember -Function Save-SessionNotice, Save-SessionPrompt, Get-SessionNotice, Find-ClaudeProcess, Save-SessionProcess, Get-SessionProcess, Stop-SessionProcess, Test-SessionRunning, Save-SessionAccount, Get-SessionAccount, Get-ConfigDirKey, Get-ConfigDirEntries, Resolve-ClaudeConfigDir, Get-PreviousStatusline, Get-Prop, Get-ProcessInfo, ConvertTo-ProcessStart, Invoke-ReportCall, Invoke-RpcCall, Send-OutboxPayload, Get-LastAssistantText, Add-PromptAnswerToOutbox, Get-ClaudeAccount, Get-GitBranch, Get-DeviceContext, New-ReportPayload, Test-ShouldSend, Write-ReporterLog, Get-ReporterVersion, Get-ReporterHome, Read-ReporterConfig, Read-StdinJson, Add-ReportToOutbox

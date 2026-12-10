@@ -98,3 +98,14 @@ Describe 'Stop-SessionProcess' {
         Stop-SessionProcess -SessionId 'other' -GetProcess (New-FakeLookup @{}) -Stop $script:stopper -WaitSeconds 0 | Should -Be 'not_running'
     }
 }
+
+Describe 'Test-SessionRunning' {
+    It 'is true only for the recorded pid with the recorded start time' {
+        Set-TestHome
+        Save-SessionProcess -SessionId 'sess-1' -Process @{ pid = 300; started = '2026-12-09T10:00:00.0000000Z' }
+        Test-SessionRunning -SessionId 'sess-1' -GetProcess (New-FakeLookup @{ 300 = @{ Name = 'claude.exe'; Parent = 0; Created = $script:t0 } }) | Should -BeTrue
+        Test-SessionRunning -SessionId 'sess-1' -GetProcess (New-FakeLookup @{ 300 = @{ Name = 'claude.exe'; Parent = 0; Created = $script:t0.AddMinutes(9) } }) | Should -BeFalse
+        Test-SessionRunning -SessionId 'sess-1' -GetProcess (New-FakeLookup @{}) | Should -BeFalse
+        Test-SessionRunning -SessionId 'other' -GetProcess (New-FakeLookup @{}) | Should -BeFalse
+    }
+}

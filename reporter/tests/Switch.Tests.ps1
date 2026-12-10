@@ -318,4 +318,52 @@ Describe 'Copy-Transcript' {
         Get-Content -Raw $src | Should -Be 'same'
     }
 }
+
+Describe 'Invoke-PrepareSwitch' {
+    BeforeEach {
+        $script:cwd = Join-Path $script:up 'work'
+        New-Item -ItemType Directory -Path $script:cwd -Force | Out-Null
+        Write-ReporterConfig ([ordered]@{})
+        $script:src = Join-Path $script:normal "projects\C--work-app\$script:sid.jsonl"
+        Write-Utf8 $script:src ((@{ cwd = $script:cwd } | ConvertTo-Json -Compress) + "`n")
+        $script:run = New-FakeRun @{}
+    }
+    It 'refuses while the old session is running and copies nothing' {
+        Mock Copy-Transcript -ModuleName Switch { }
+        $r = Invoke-PrepareSwitch -SessionId $script:sid -Email 'new@example.com' -Label 'aiagent7' -Run $script:run -IsRunning { $true }
+        $r.ok | Should -BeFalse
+        $r.reason | Should -Be 'still_open'
+        Should -Invoke Copy-Transcript -ModuleName Switch -Times 0 -Exactly
+        Test-Path (Join-Path (Get-AccountsRoot) 'aiagent7') | Should -BeFalse
+    }
+    It 'copies the transcript and returns a resume command with no continue prompt' {
+        $r = Invoke-PrepareSwitch -SessionId $script:sid -Email 'new@example.com' -Label 'aiagent7' -Run $script:run -IsRunning { $false }
+        $r.ok | Should -BeTrue
+        $r.command | Should -Match ([regex]::Escape("claude --resume $script:sid") + '$')
+        $r.command | Should -Not -Match 'Continue where you left off'
+        $r.command | Should -Match 'CLAUDE_CONFIG_DIR'
+        Test-Path (Join-Path (Get-AccountsRoot) "aiagent7\projects\C--work-app\$script:sid.jsonl") | Should -BeTrue
+    }
+    It 'reports no_transcript and no_cwd' {
+        $r = Invoke-PrepareSwitch -SessionId '11111111-2222-3333-4444-555555555555' -Email 'a@b.c' -Label 'x' -Run $script:run -IsRunning { $false }
+        $r.reason | Should -Be 'no_transcript'
+        Write-Utf8 $script:src '{"cwd":"C:\\no\\such\\dir"}'
+        (Invoke-PrepareSwitch -SessionId $script:sid -Email 'a@b.c' -Label 'x' -Run $script:run -IsRunning { $false }).reason | Should -Be 'no_cwd'
+    }
+    It 'never throws' {
+        $r = Invoke-PrepareSwitch -SessionId $script:sid -Email 'a@b.c' -Label 'x' -Run { throw 'boom' } -IsRunning { throw 'boom' }
+        $r.ok | Should -BeFalse
+        $r.reason | Should -Be 'error'
+    }
+}
+
+Describe 'New-ResumeScript -NoContinue' {
+    It 'ends with claude --resume <sid> and has no prompt; the default keeps the prompt' {
+        InModuleScope Switch -Parameters @{ sid = $script:sid } {
+            param($sid)
+            (New-ResumeScript -Cwd 'C:\work' -Folder 'C:\f' -SessionId $sid -NoContinue) | Should -Match ([regex]::Escape("claude --resume $sid") + '$')
+            (New-ResumeScript -Cwd 'C:\work' -Folder 'C:\f' -SessionId $sid) | Should -Match 'Continue where you left off'
+        }
+    }
+}
 }

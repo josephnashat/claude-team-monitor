@@ -3,6 +3,9 @@ BeforeAll {
     Import-Module (Join-Path $script:reporter 'ClaudeMonitor.psm1') -Force
     Import-Module (Join-Path $script:reporter 'Update.psm1') -Force
     Import-Module (Join-Path $script:reporter 'Switch.psm1') -Force
+    # Safety net: tests must never open a real window or show a real notification.
+    Mock Start-MessageWindow -ModuleName Switch { throw 'tests must not open the message window' }
+    Mock Show-SwitchToast -ModuleName Switch { }
     $script:origProfile = $env:USERPROFILE
     $script:base = 'https://github.com/josephnashat/claude-team-monitor/archive/refs/tags/reporter-v'
     $script:sha = 'AB' * 32

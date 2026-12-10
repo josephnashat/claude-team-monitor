@@ -380,10 +380,41 @@ function ConvertTo-PsLiteral {
 function New-ResumeScript {
     # The fixed command the new window runs: go to the session's folder, select the account's
     # config folder (the default folder runs without CLAUDE_CONFIG_DIR) and resume the session.
-    param([Parameter(Mandatory)][string]$Cwd, [Parameter(Mandatory)][string]$Folder, [Parameter(Mandatory)][string]$SessionId)
+    param([Parameter(Mandatory)][string]$Cwd, [Parameter(Mandatory)][string]$Folder, [Parameter(Mandatory)][string]$SessionId, [switch]$NoContinue)
     if ($SessionId -cnotmatch $script:SessionIdPattern) { throw 'bad session id' }
     $envPart = if (Test-DefaultConfigDir $Folder) { 'Remove-Item Env:\CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue' } else { '$env:CLAUDE_CONFIG_DIR=' + (ConvertTo-PsLiteral $Folder) }
+    # -NoContinue: only resume, so nothing is sent to Claude until the developer types.
+    if ($NoContinue) { return ('Set-Location -LiteralPath {0}; {1}; claude --resume {2}' -f (ConvertTo-PsLiteral $Cwd), $envPart, $SessionId) }
     return ('Set-Location -LiteralPath {0}; {1}; claude --resume {2} {3}' -f (ConvertTo-PsLiteral $Cwd), $envPart, $SessionId, (ConvertTo-PsLiteral $script:ContinuePrompt))
+}
+
+function Invoke-PrepareSwitch {
+    # Message window "Prepare switch": copies the session to the target account's folder and
+    # returns the command to paste in a new terminal. Refuses while the old session still runs.
+    # The command has no prompt. Never throws.
+    param(
+        [Parameter(Mandatory)][string]$SessionId,
+        [Parameter(Mandatory)][string]$Email,
+        [Parameter(Mandatory)][string]$Label,
+        [scriptblock]$Run,
+        [scriptblock]$IsRunning = { param($Sid) Test-SessionRunning -SessionId $Sid }
+    )
+    try {
+        if ($SessionId -cnotmatch $script:SessionIdPattern -or -not $Email.Trim() -or -not $Label.Trim()) { return @{ ok = $false; command = ''; reason = 'error' } }
+        if (& $IsRunning $SessionId) { return @{ ok = $false; command = ''; reason = 'still_open' } }
+        $t = Find-Transcript -SessionId $SessionId
+        if (-not $t) { return @{ ok = $false; command = ''; reason = 'no_transcript' } }
+        if (-not $t.cwd -or -not (Test-Path -LiteralPath $t.cwd -PathType Container)) { return @{ ok = $false; command = ''; reason = 'no_cwd' } }
+        $source = Get-NormalFolder -Prefer (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $t.path)))
+        $target = if ($Run) { Resolve-TargetFolder -Email $Email.Trim() -Label $Label -Run $Run } else { Resolve-TargetFolder -Email $Email.Trim() -Label $Label }
+        if (Test-AccountFolder $target.folder) { Sync-AccountFolder -Source $source -Target $target.folder -Cwd $t.cwd }
+        Copy-Transcript -Transcript $t -Target $target.folder
+        $cmd = New-ResumeScript -Cwd $t.cwd -Folder $target.folder -SessionId $SessionId -NoContinue
+        return @{ ok = $true; command = $cmd; reason = '' }
+    } catch {
+        try { Write-ReporterLog ('prepare switch: ' + $_.Exception.GetType().Name) } catch { }
+        return @{ ok = $false; command = ''; reason = 'error' }
+    }
 }
 
 function Find-ClaudeExe {
@@ -742,4 +773,4 @@ function Invoke-SwitchPoll {
     }
 }
 
-Export-ModuleMember -Function Get-AccountsRoot, ConvertTo-SafeLabel, Get-LoginStatus, Get-KnownFolders, Get-LoginReport, Resolve-TargetFolder, Find-Transcript, Sync-AccountFolder, Copy-Transcript, Invoke-DeviceRpc, Invoke-Switch, Invoke-SwitchPoll
+Export-ModuleMember -Function Get-AccountsRoot, ConvertTo-SafeLabel, Get-LoginStatus, Get-KnownFolders, Get-LoginReport, Resolve-TargetFolder, Find-Transcript, Sync-AccountFolder, Copy-Transcript, Invoke-DeviceRpc, Invoke-Switch, Invoke-SwitchPoll, Invoke-PrepareSwitch, Show-SwitchToast

@@ -1,6 +1,8 @@
 BeforeAll {
     $script:reporter = Split-Path -Parent $PSScriptRoot
     Import-Module (Join-Path $script:reporter 'Messages.psm1') -Force
+    # Safety net: tests must never start a real process (the message window).
+    Mock Start-Process -ModuleName Messages { throw 'tests must not start a process' }
     $script:now = [datetime]::SpecifyKind([datetime]'2026-12-10T10:00:00', 'Utc')
     $script:tricky = 'He said "hi" $x ` ' + [char]::ConvertFromUtf32(0x1F642) + ' ' + [string]::new([char[]](0x0645, 0x0631, 0x062D, 0x0628, 0x0627))
     function script:New-Msg {
@@ -151,5 +153,57 @@ Describe 'messages' {
             Sync-Messages -Messages @((New-Msg -Id 4)) -Now $script:now -Start { param($Id) $script:started.Add($Id) }
             $script:started.Count | Should -Be 0
         }
+    }
+}
+
+Describe 'message replies' {
+    BeforeEach {
+        $env:CLAUDE_MONITOR_HOME = Join-Path $TestDrive ('home-' + [guid]::NewGuid().ToString('N'))
+        $script:dir = Get-MessageDir
+        Invoke-Sync @((New-Msg -Id 5))
+        $script:calls = New-Object Collections.Generic.List[object]
+    }
+    function script:New-Call { param([string]$Answer) $ans = $Answer; $list = $script:calls; return { param($Rpc, $Body) $list.Add(@{ rpc = $Rpc; body = $Body }); $ans }.GetNewClosure() }
+    It 'posts message_reply with the exact reply text and p_done false' {
+        $reply = 'yes "ok" $x ' + [char]::ConvertFromUtf32(0x1F642)
+        Send-MessageReply -Id 5 -Reply $reply -Done $false -Call (New-Call 'ok') | Should -Be 'ok'
+        $script:calls[0].rpc | Should -Be 'message_reply'
+        $script:calls[0].body.p_id | Should -Be 5
+        $script:calls[0].body.p_reply | Should -BeExactly $reply
+        $script:calls[0].body.p_done | Should -BeFalse
+    }
+    It 'removes the files on ok and on closed, keeps them on an error' {
+        Send-MessageReply -Id 5 -Reply 'x' -Done $false -Call (New-Call 'bad_token') | Should -Be 'error'
+        Test-Path (Join-Path $script:dir '5.json') | Should -BeTrue
+        Send-MessageReply -Id 5 -Reply 'x' -Done $false -Call { throw 'net' } | Should -Be 'error'
+        Test-Path (Join-Path $script:dir '5.json') | Should -BeTrue
+        Send-MessageReply -Id 5 -Reply 'x' -Done $false -Call (New-Call 'bad_reply') | Should -Be 'bad_reply'
+        Test-Path (Join-Path $script:dir '5.json') | Should -BeTrue
+        Send-MessageReply -Id 5 -Reply 'x' -Done $false -Call (New-Call 'closed') | Should -Be 'closed'
+        Test-Path (Join-Path $script:dir '5.json') | Should -BeFalse
+        Invoke-Sync @((New-Msg -Id 5))
+        Send-MessageReply -Id 5 -Reply 'x' -Done $true -Call (New-Call 'ok') | Should -Be 'ok'
+        Test-Path (Join-Path $script:dir '5.json') | Should -BeFalse
+    }
+    It 'sends p_reply null for Done without a reply' {
+        Send-MessageReply -Id 5 -Reply '' -Done $true -Call (New-Call 'ok') | Should -Be 'ok'
+        $script:calls[0].body.p_reply | Should -BeNullOrEmpty
+        $script:calls[0].body.p_done | Should -BeTrue
+        ($script:calls[0].body | ConvertTo-Json -Compress) | Should -Match '"p_reply":null'
+    }
+    It 'Send-MessageSeen calls message_seen and returns the server text or error' {
+        Send-MessageSeen -Id 5 -Call (New-Call 'ok') | Should -Be 'ok'
+        $script:calls[0].rpc | Should -Be 'message_seen'
+        Send-MessageSeen -Id 5 -Call { throw 'net' } | Should -Be 'error'
+    }
+    It 'never logs the reply text' {
+        Send-MessageReply -Id 5 -Reply 'secret-reply-text' -Done $false -Call (New-Call 'ok') | Out-Null
+        $log = Join-Path $env:CLAUDE_MONITOR_HOME 'reporter.log'
+        if (Test-Path $log) { (Get-Content -Raw $log) | Should -Not -Match 'secret-reply-text' }
+    }
+    It 'labels the kinds' {
+        Get-MessageKindLabel -Kind 'task' | Should -Be 'Task'
+        Get-MessageKindLabel -Kind 'switch' | Should -Be 'Switch account'
+        Get-MessageKindLabel -Kind 'note' | Should -Be 'Note'
     }
 }

@@ -167,4 +167,49 @@ function Sync-Messages {
     }
 }
 
-Export-ModuleMember -Function Get-MessageDir, Sync-Messages, Read-MessageFile, Save-MessageLater, Remove-MessageFiles, Test-MessageWindowRunning, Start-MessageWindow, Save-MessageWindowPid, Remove-MessageWindowPid
+function Invoke-MessageRpc {
+    # One device RPC. Any throw or non-text answer is 'error'. Logs the id and result only.
+    param([string]$Rpc, [hashtable]$Body, [scriptblock]$Call)
+    $answer = 'error'
+    try {
+        $r = & $Call $Rpc $Body
+        if ($r -is [string] -and $r) { $answer = $r }
+    } catch { $answer = 'error' }
+    try { Write-ReporterLog ('message {0}: {1} -> {2}' -f $Body.p_id, $Rpc, $answer) } catch { }
+    return $answer
+}
+
+$script:DefaultMessageCall = { param($Rpc, $Body) Invoke-RpcCall -Config (Read-ReporterConfig) -Rpc $Rpc -Body $Body -TimeoutSec 15 }
+
+function Send-MessageSeen {
+    # Tells the server the developer saw the message (once, when the window is shown).
+    param([Parameter(Mandatory)][long]$Id, [scriptblock]$Call = $script:DefaultMessageCall)
+    return (Invoke-MessageRpc -Rpc 'message_seen' -Body @{ p_id = $Id } -Call $Call)
+}
+
+function Send-MessageReply {
+    # Sends the reply and/or Done. 'ok' or 'closed' removes the local files (nothing more to do);
+    # anything else keeps them so the developer can try again.
+    param(
+        [Parameter(Mandatory)][long]$Id,
+        [AllowEmptyString()][string]$Reply = '',
+        [Parameter(Mandatory)][bool]$Done,
+        [scriptblock]$Call = $script:DefaultMessageCall
+    )
+    $text = if ($Reply.Trim().Length -gt 0) { $Reply } else { $null }
+    $answer = Invoke-MessageRpc -Rpc 'message_reply' -Body @{ p_id = $Id; p_reply = $text; p_done = $Done } -Call $Call
+    if ($answer -ne 'ok' -and $answer -ne 'closed' -and $answer -ne 'bad_reply') { $answer = 'error' }
+    if ($answer -eq 'ok' -or $answer -eq 'closed') { Remove-MessageFiles -Id $Id }
+    return $answer
+}
+
+function Get-MessageKindLabel {
+    param([string]$Kind)
+    switch ($Kind) {
+        'task' { return 'Task' }
+        'switch' { return 'Switch account' }
+        default { return 'Note' }
+    }
+}
+
+Export-ModuleMember -Function Get-MessageDir, Sync-Messages, Read-MessageFile, Save-MessageLater, Remove-MessageFiles, Test-MessageWindowRunning, Start-MessageWindow, Save-MessageWindowPid, Remove-MessageWindowPid, Send-MessageSeen, Send-MessageReply, Get-MessageKindLabel

@@ -1,6 +1,9 @@
 BeforeAll {
     $script:reporter = Split-Path -Parent $PSScriptRoot
     Import-Module (Join-Path $script:reporter 'Switch.psm1') -Force
+    # Safety net: tests must never open a real window or show a real notification.
+    Mock Start-MessageWindow -ModuleName Switch { throw 'tests must not open the message window' }
+    Mock Show-SwitchToast -ModuleName Switch { }
     $script:origProfile = $env:USERPROFILE
     $script:sid = '0b6a1f9e-3c2d-4e5f-8a7b-1c2d3e4f5a6b'
     $script:target = 'aiagent7@example.com'
