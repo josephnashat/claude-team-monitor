@@ -1,0 +1,155 @@
+BeforeAll {
+    $script:reporter = Split-Path -Parent $PSScriptRoot
+    Import-Module (Join-Path $script:reporter 'Messages.psm1') -Force
+    $script:now = [datetime]::SpecifyKind([datetime]'2026-12-10T10:00:00', 'Utc')
+    $script:tricky = 'He said "hi" $x ` ' + [char]::ConvertFromUtf32(0x1F642) + ' ' + [string]::new([char[]](0x0645, 0x0631, 0x062D, 0x0628, 0x0627))
+    function script:New-Msg {
+        param($Id = 1, $Kind = 'task', $Text = 'Please fix the build')
+        return [pscustomobject]@{ id = $Id; kind = $Kind; text = $Text; created_at = '2026-12-10T09:00:00Z'; session_id = $null; email = 'dev@example.com'; label = 'dev'; title = $null }
+    }
+    # Records Start calls in $script:started.
+    function script:Invoke-Sync {
+        param([object[]]$Messages, [bool]$Running = $false)
+        $script:started = New-Object Collections.Generic.List[object]
+        $run = $Running
+        Sync-Messages -Messages $Messages -Now $script:now -Start { param($Id) $script:started.Add($Id) } -IsRunning { $run }.GetNewClosure()
+    }
+}
+AfterAll { Remove-Item Env:\CLAUDE_MONITOR_HOME -ErrorAction SilentlyContinue }
+
+Describe 'messages' {
+    BeforeEach {
+        $env:CLAUDE_MONITOR_HOME = Join-Path $TestDrive ('home-' + [guid]::NewGuid().ToString('N'))
+        $script:dir = Get-MessageDir
+    }
+    It 'Get-MessageDir is state\messages under the reporter home' {
+        $script:dir | Should -Be (Join-Path $env:CLAUDE_MONITOR_HOME 'state\messages')
+    }
+    It 'writes <id>.json and reads back quotes, dollar, backtick, emoji and Arabic exactly' {
+        Invoke-Sync @((New-Msg -Id 7 -Text $script:tricky))
+        Test-Path -LiteralPath (Join-Path $script:dir '7.json') | Should -BeTrue
+        $bytes = [IO.File]::ReadAllBytes((Join-Path $script:dir '7.json'))
+        ($bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB) | Should -BeFalse
+        $m = Read-MessageFile -Id 7
+        $m.text | Should -BeExactly $script:tricky
+        $m.id | Should -Be 7
+        $m.kind | Should -Be 'task'
+        $m.email | Should -Be 'dev@example.com'
+        $m.label | Should -Be 'dev'
+        $m.title | Should -BeNullOrEmpty
+        $m.session_id | Should -BeNullOrEmpty
+        $m.created_at | Should -Be '2026-12-10T09:00:00Z'
+    }
+    It 'Read-MessageFile returns $null for a missing or broken file' {
+        Read-MessageFile -Id 99 | Should -BeNullOrEmpty
+        New-Item -ItemType Directory -Path $script:dir -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $script:dir '5.json'), '{not json', (New-Object Text.UTF8Encoding $false))
+        Read-MessageFile -Id 5 | Should -BeNullOrEmpty
+    }
+    It 'removes the files (and the later file) of a message no longer in the list, and keeps others' {
+        Invoke-Sync @((New-Msg -Id 1), (New-Msg -Id 2))
+        Save-MessageLater -Id 1 -Now $script:now
+        Invoke-Sync @((New-Msg -Id 2))
+        Test-Path -LiteralPath (Join-Path $script:dir '1.json') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $script:dir '1.later') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $script:dir '2.json') | Should -BeTrue
+    }
+    It 'removes every message file when the list becomes empty, and leaves window.pid alone' {
+        Invoke-Sync @((New-Msg -Id 1))
+        [IO.File]::WriteAllText((Join-Path $script:dir 'window.pid'), '{}')
+        Invoke-Sync @()
+        @(Get-ChildItem -LiteralPath $script:dir -File | ForEach-Object Name) | Should -Be @('window.pid')
+        $script:started.Count | Should -Be 0
+    }
+    It 'Remove-MessageFiles deletes json and later' {
+        Invoke-Sync @((New-Msg -Id 3))
+        Save-MessageLater -Id 3 -Now $script:now
+        Remove-MessageFiles -Id 3
+        @(Get-ChildItem -LiteralPath $script:dir -File) | Should -BeNullOrEmpty
+    }
+    It 'writes nothing and does not throw for an invalid entry: <name>' -ForEach @(
+        @{ name = 'id not a number'; id = 'abc'; kind = 'task'; text = 'hi' }
+        @{ name = 'unknown kind'; id = 1; kind = 'x'; text = 'hi' }
+        @{ name = 'text not a string'; id = 1; kind = 'task'; text = 42 }
+        @{ name = 'null text'; id = 1; kind = 'task'; text = $null }
+    ) {
+        { Invoke-Sync @((New-Msg -Id $id -Kind $kind -Text $text)) } | Should -Not -Throw
+        Test-Path -LiteralPath $script:dir | Should -BeFalse
+        $script:started.Count | Should -Be 0
+    }
+    It 'never throws when the folder cannot be written' {
+        New-Item -ItemType Directory -Path (Split-Path -Parent $script:dir) -Force | Out-Null
+        [IO.File]::WriteAllText($script:dir, 'a file where the folder should be')
+        { Invoke-Sync @((New-Msg)) } | Should -Not -Throw
+    }
+    It 'starts the window once with the oldest id when nothing is running' {
+        Invoke-Sync @((New-Msg -Id 4), (New-Msg -Id 9))
+        ($script:started -join ',') | Should -Be '4'
+    }
+    It 'does not start a window when one is running' {
+        Invoke-Sync @((New-Msg -Id 4)) -Running $true
+        $script:started.Count | Should -Be 0
+        Test-Path -LiteralPath (Join-Path $script:dir '4.json') | Should -BeTrue
+    }
+    It 'skips a message pressed Later 10 minutes ago and starts the next one' {
+        Invoke-Sync @((New-Msg -Id 4), (New-Msg -Id 9))
+        Save-MessageLater -Id 4 -Now $script:now.AddMinutes(-10)
+        Invoke-Sync @((New-Msg -Id 4), (New-Msg -Id 9))
+        ($script:started -join ',') | Should -Be '9'
+        Invoke-Sync @((New-Msg -Id 4))
+        $script:started.Count | Should -Be 0
+    }
+    It 'starts a message pressed Later 31 minutes ago' {
+        Invoke-Sync @((New-Msg -Id 4))
+        Save-MessageLater -Id 4 -Now $script:now.AddMinutes(-31)
+        Invoke-Sync @((New-Msg -Id 4))
+        ($script:started -join ',') | Should -Be '4'
+    }
+    It 'with an empty list and no files, starts nothing and writes nothing' {
+        Invoke-Sync @()
+        $script:started.Count | Should -Be 0
+        Test-Path -LiteralPath $script:dir | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $env:CLAUDE_MONITOR_HOME 'state') | Should -BeFalse
+    }
+    It 'does not log message text' {
+        Invoke-Sync @((New-Msg -Id 4 -Text 'secret plan alpha'))
+        $log = Join-Path $env:CLAUDE_MONITOR_HOME 'reporter.log'
+        if (Test-Path -LiteralPath $log) { (Get-Content -LiteralPath $log -Raw) | Should -Not -Match 'secret plan' }
+    }
+
+    Context 'window.pid' {
+        BeforeEach {
+            $script:created = [datetime]::SpecifyKind([datetime]'2026-12-10T09:30:00', 'Utc')
+            $script:table = @{ 321 = $script:created }
+            $script:lookup = { param($ProcId) $c = $script:table[[int]$ProcId]; if ($c) { [pscustomobject]@{ Name = 'powershell.exe'; ParentProcessId = 1; CreationDate = $c } } }
+        }
+        It 'is not running without a window.pid' {
+            Test-MessageWindowRunning -GetProcess $script:lookup | Should -BeFalse
+        }
+        It 'Save-MessageWindowPid then Test-MessageWindowRunning is true for the same process' {
+            Save-MessageWindowPid -ProcId 321 -GetProcess $script:lookup
+            $j = [IO.File]::ReadAllText((Join-Path $script:dir 'window.pid')) | ConvertFrom-Json
+            $j.pid | Should -Be 321
+            Test-MessageWindowRunning -GetProcess $script:lookup | Should -BeTrue
+        }
+        It 'is false when the process is gone, or the PID was reused (different start time)' {
+            Save-MessageWindowPid -ProcId 321 -GetProcess $script:lookup
+            $script:table = @{}
+            Test-MessageWindowRunning -GetProcess $script:lookup | Should -BeFalse
+            $script:table = @{ 321 = $script:created.AddMinutes(5) }
+            Test-MessageWindowRunning -GetProcess $script:lookup | Should -BeFalse
+        }
+        It 'is true for the real current process and false after Remove-MessageWindowPid' {
+            Save-MessageWindowPid
+            Test-MessageWindowRunning | Should -BeTrue
+            Remove-MessageWindowPid
+            Test-MessageWindowRunning | Should -BeFalse
+        }
+        It 'a running window (real pid) stops Sync-Messages from starting another' {
+            Save-MessageWindowPid
+            $script:started = New-Object Collections.Generic.List[object]
+            Sync-Messages -Messages @((New-Msg -Id 4)) -Now $script:now -Start { param($Id) $script:started.Add($Id) }
+            $script:started.Count | Should -Be 0
+        }
+    }
+}

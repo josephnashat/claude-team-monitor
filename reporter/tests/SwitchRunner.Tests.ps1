@@ -386,49 +386,45 @@ Describe 'Invoke-SwitchPoll' {
         Invoke-SwitchPoll -Call $script:pollCall -Run $script:run -Now $script:now.AddMinutes(61)
         @($script:pollCalls | Where-Object { $_.rpc -eq 'report_logins' }).Count | Should -Be 2
     }
-    It 'runs each request in order and reports logins once more after the switches' {
+    It 'a switch or prompt request is never run: no launch, no stop, no result, no extra calls; logs switch: turned off' {
         $script:pollReply = [pscustomobject]@{ requests = @((New-Request -Id 1), (New-Request -Id 2 -SessionId 'bad')); logins_due = $false }
-        $f = New-Fakes
-        Invoke-SwitchPoll -Call $script:pollCall -Run $script:run -Now $script:now -Launch $f.Launch -Notify $f.Notify -Sleep $f.Sleep -Stop $f.Stop
-        @($script:pollCalls | ForEach-Object { $_.rpc }) | Should -Be @('next_switch', 'switch_result', 'switch_result', 'report_logins')
-        $script:pollCalls[1].body.p_id | Should -Be 1
-        $script:pollCalls[2].body.p_id | Should -Be 2
-        $script:pollCalls[2].body.p_reason | Should -Be 'bad_request'
+        Invoke-SwitchPoll -Call $script:pollCall -Run $script:run -Now $script:now
+        @($script:pollCalls | ForEach-Object { $_.rpc }) | Should -Be @('next_switch')
+        $log = Get-Content -LiteralPath (Join-Path $env:CLAUDE_MONITOR_HOME 'reporter.log') -Raw
+        ([regex]::Matches($log, 'switch: turned off')).Count | Should -Be 1
+        Test-Path -LiteralPath $script:acctDir | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $env:CLAUDE_MONITOR_HOME "state\$($script:sid).json") | Should -BeFalse
     }
-    It 'a batch writes every notice first, then shows one toast and waits once' {
-        $sid2 = $script:sid2 = '1c7b2a0f-4d3e-4f60-9b8c-2d3e4f5a6b7c'
-        Write-Utf8 (Join-Path $script:normal "projects\D--proj\$sid2.jsonl") ('{"type":"user","cwd":' + ($script:cwd | ConvertTo-Json) + '}')
-        $script:pollReply = [pscustomobject]@{ requests = @((New-Request -Id 1), (New-Request -Id 2 -SessionId $sid2), (New-Request -Id 3 -SessionId 'bad')); logins_due = $false }
-        $f = New-Fakes
-        $f.Notify = {
-            param($Title, $Body)
-            $script:events.Add("notify:$Title|$Body")
-            # Both notices are written before the toast.
-            foreach ($s in $script:sid, $script:sid2) { Test-Path -LiteralPath (Join-Path $env:CLAUDE_MONITOR_HOME "state\$s.json") | Should -BeTrue }
-        }
-        Invoke-SwitchPoll -Call $script:pollCall -Run (New-FakeRun @{}) -Now $script:now -Launch $f.Launch -Notify $f.Notify -Sleep $f.Sleep -Stop $f.Stop
-        $ev = $script:events.ToArray()
-        @($ev | Where-Object { $_ -like 'notify:*' }).Count | Should -Be 1
-        @($ev | Where-Object { $_ -like 'sleep:*' }) | Should -Be @('sleep:30')
-        $ev[0] | Should -Be 'notify:Claude monitor|Joe is moving "Fix the login bug" to aiagent7. Sign in when the new window opens.'
-        $ev[1] | Should -Be 'sleep:30'
-        @($ev | Where-Object { $_ -like 'stop:*' }) | Should -Be @("stop:$($script:sid)", "stop:$sid2")
-        foreach ($s in $script:sid, $sid2) {
-            (Get-Content -LiteralPath (Join-Path $env:CLAUDE_MONITOR_HOME "state\$s.json") -Raw -Encoding UTF8 | ConvertFrom-Json).switch_notice | Should -BeExactly $script:notice
-        }
-        $res = @($script:pollCalls | Where-Object { $_.rpc -eq 'switch_result' })
-        @($res | ForEach-Object { $_.body.p_id }) | Should -Be @(1, 2, 3)
-        @($res | ForEach-Object { $_.body.p_status }) | Should -Be @('needs_sign_in', 'needs_sign_in', 'failed')
+    It 'does not accept the old switch parameters any more' {
+        (Get-Command Invoke-SwitchPoll).Parameters.Keys | Should -Not -Contain 'Launch'
+        (Get-Command Invoke-SwitchPoll).Parameters.Keys | Should -Not -Contain 'Stop'
+        (Get-Command Invoke-SwitchPoll).Parameters.Keys | Should -Contain 'StartMessage'
     }
-    It 'a batch of signed-in auto switches shows no toast and does not wait' {
-        $sid2 = '1c7b2a0f-4d3e-4f60-9b8c-2d3e4f5a6b7c'
-        Write-Utf8 (Join-Path $script:normal "projects\D--proj\$sid2.jsonl") ('{"type":"user","cwd":' + ($script:cwd | ConvertTo-Json) + '}')
-        New-Item -ItemType Directory -Path $script:acctDir -Force | Out-Null
-        $script:pollReply = [pscustomobject]@{ requests = @((New-Request -Id 1), (New-Request -Id 2 -SessionId $sid2)); logins_due = $false }
-        $f = New-Fakes
-        Invoke-SwitchPoll -Call $script:pollCall -Run (New-FakeRun @{ (Key $script:acctDir) = $script:target }) -Now $script:now -Launch $f.Launch -Notify $f.Notify -Sleep $f.Sleep -Stop $f.Stop
-        @($script:events.ToArray() | Where-Object { $_ -like 'notify:*' -or $_ -like 'sleep:*' }).Count | Should -Be 0
-        @($script:events.ToArray() | Where-Object { $_ -eq 'launch' }).Count | Should -Be 2
+    It 'writes the message files and starts the window for the oldest message, with no extra call' {
+        $m = { param($id, $text) [pscustomobject]@{ id = $id; kind = 'task'; text = $text; created_at = '2026-12-10T09:00:00Z'; session_id = $null; email = $null; label = $null; title = $null } }
+        $script:pollReply = [pscustomobject]@{ requests = @(); logins_due = $false; messages = @((& $m 11 'secret plan alpha'), (& $m 12 'second')) }
+        $script:startedIds = New-Object Collections.Generic.List[object]
+        Invoke-SwitchPoll -Call $script:pollCall -Run $script:run -Now $script:now -StartMessage { param($Id) $script:startedIds.Add($Id) }
+        @($script:pollCalls | ForEach-Object { $_.rpc }) | Should -Be @('next_switch')
+        ($script:startedIds -join ',') | Should -Be '11'
+        $dir = Join-Path $env:CLAUDE_MONITOR_HOME 'state\messages'
+        Test-Path -LiteralPath (Join-Path $dir '11.json') | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $dir '12.json') | Should -BeTrue
+        $log = Get-Content -LiteralPath (Join-Path $env:CLAUDE_MONITOR_HOME 'reporter.log') -Raw
+        $log | Should -Not -Match 'secret plan'
+    }
+    It 'with no messages key and no files, starts nothing and creates no message folder' {
+        $script:startedIds = New-Object Collections.Generic.List[object]
+        Invoke-SwitchPoll -Call $script:pollCall -Run $script:run -Now $script:now -StartMessage { param($Id) $script:startedIds.Add($Id) }
+        $script:startedIds.Count | Should -Be 0
+        Test-Path -LiteralPath (Join-Path $env:CLAUDE_MONITOR_HOME 'state\messages') | Should -BeFalse
+    }
+    It 'removes the file of a message the server no longer lists' {
+        $dir = Join-Path $env:CLAUDE_MONITOR_HOME 'state\messages'
+        Write-Utf8 (Join-Path $dir '11.json') '{}'
+        $script:pollReply = [pscustomobject]@{ requests = @(); logins_due = $false; messages = @() }
+        Invoke-SwitchPoll -Call $script:pollCall -Run $script:run -Now $script:now -StartMessage { param($Id) throw 'must not start' }
+        Test-Path -LiteralPath (Join-Path $dir '11.json') | Should -BeFalse
     }
     It 'stops quietly on a server error' {
         $script:pollReply = [pscustomobject]@{ error = 'bad_token' }
@@ -440,104 +436,7 @@ Describe 'Invoke-SwitchPoll' {
     }
 }
 
-Describe 'prompt requests' {
-    BeforeAll {
-        $script:promptNotice = [string][char]0x26A0 + ' Joe sent a prompt to this session: it will reopen in a new window'
-        $script:promptToast = 'notify:Claude monitor|Joe sent a prompt to "Fix the login bug". It will reopen in a new window.'
-        function script:New-PromptRequest {
-            param($Id = 50, $Prompt = 'continue with the tests', [string]$SessionId = $script:sid)
-            return [pscustomobject]@{ id = $Id; kind = 'prompt'; session_id = $SessionId; mode = $null; email = 'dev@example.com'; label = 'dev'; title = 'Fix the login bug'; prompt = $Prompt }
-        }
-        function script:Invoke-TestPoll {
-            param([object[]]$Requests, [hashtable]$Signed = @{}, [scriptblock]$Stop)
-            $script:pollCalls = New-Object Collections.Generic.List[object]
-            $script:pollReply = [pscustomobject]@{ requests = $Requests; logins_due = $false }
-            $f = New-Fakes
-            if ($Stop) { $f.Stop = $Stop }
-            $call = {
-                param($Rpc, $Body)
-                $script:pollCalls.Add(@{ rpc = $Rpc; body = $Body })
-                if ($Rpc -eq 'next_switch') { return $script:pollReply }
-                if ($Rpc -eq 'switch_result') { $script:calls.Add(@{ rpc = $Rpc; body = $Body }); $script:events.Add("call:$Rpc") }
-                return 'ok'
-            }
-            Invoke-SwitchPoll -Call $call -Run (New-FakeRun $Signed) -Now $script:now -Launch $f.Launch -Notify $f.Notify -Sleep $f.Sleep -Stop $f.Stop
-        }
-        function script:Get-State { Get-Content -LiteralPath (Join-Path $env:CLAUDE_MONITOR_HOME "state\$($script:sid).json") -Raw -Encoding UTF8 | ConvertFrom-Json }
-    }
-    BeforeEach {
-        Mock Find-ClaudeExe -ModuleName Switch { 'C:\Tools\claude.exe' }
-        $script:promptFile = Join-Path $env:CLAUDE_MONITOR_HOME 'prompts\50.txt'
-    }
-    It 'prompt to a signed-in session: notice, toast, wait, stop, prompt file, state, launch, started' {
-        $before = @(Get-ChildItem -LiteralPath $script:normal -Recurse -Force | ForEach-Object { $_.FullName })
-        Invoke-TestPoll @(New-PromptRequest -Prompt "  He said `"hi`"`n  ") @{ (Key $script:normal) = 'dev@example.com' }
-        $ev = $script:events.ToArray()
-        $ev | Should -Be @($script:promptToast, 'sleep:30', "stop:$($script:sid)", 'launch', 'call:switch_result')
-        $r = @(Get-Result)
-        $r[0].body.p_id | Should -Be 50
-        $r[0].body.p_status | Should -Be 'started'
-        $r[0].body.p_reason | Should -BeNullOrEmpty
-        # The prompt file is written after the stop and before the launch, holding the trimmed prompt.
-        $script:stopSaw | Should -Not -Contain $script:promptFile
-        $script:launchSaw | Should -Contain $script:promptFile
-        [IO.File]::ReadAllText($script:promptFile, [Text.Encoding]::UTF8) | Should -BeExactly 'He said "hi"'
-        # Same folder: no account folder, no copy, nothing added to the developer's folder.
-        Test-Path -LiteralPath (Join-Path $script:up '.claude-accounts') | Should -BeFalse
-        @(Get-ChildItem -LiteralPath $script:normal -Recurse -Force | ForEach-Object { $_.FullName }) | Should -Be $before
-        $st = Get-State
-        $st.prompt_request_id | Should -Be 50
-        [datetime]::Parse($st.prompt_opened_at, $null, 'RoundtripKind').ToUniversalTime() | Should -BeGreaterThan (Get-Date).ToUniversalTime().AddMinutes(-1)
-        $script:launches[0].cwd | Should -Be $script:cwd
-        $s = $script:launches[0].script
-        $s | Should -Match ([regex]::Escape('Remove-Item Env:\CLAUDE_CONFIG_DIR'))
-        $s | Should -Match ([regex]::Escape("& 'C:\Tools\claude.exe' --resume $($script:sid) --% -- %CLAUDE_MONITOR_PROMPT%"))
-        $s | Should -Match ([regex]::Escape("'" + $script:promptFile + "'"))
-        $s | Should -Not -Match '"'
-    }
-    It 'writes the prompt notice before the toast and clears it when the new window opens' {
-        $script:noticeAtToast = $null
-        $f = New-Fakes
-        $script:pollCalls = New-Object Collections.Generic.List[object]
-        $script:pollReply = [pscustomobject]@{ requests = @(New-PromptRequest); logins_due = $false }
-        $notify = { param($Title, $Body) $script:events.Add("notify:$Title|$Body"); $script:noticeAtToast = (Get-State).switch_notice }
-        $call = { param($Rpc, $Body) if ($Rpc -eq 'next_switch') { return $script:pollReply }; $script:calls.Add(@{ rpc = $Rpc; body = $Body }); 'ok' }
-        Invoke-SwitchPoll -Call $call -Run (New-FakeRun @{ (Key $script:normal) = 'dev@example.com' }) -Now $script:now -Launch $f.Launch -Notify $notify -Sleep $f.Sleep -Stop $f.Stop
-        $script:noticeAtToast | Should -BeExactly $script:promptNotice
-        (Get-Result).body.p_status | Should -Be 'started'
-        & (Get-Module Switch) { param($s, $d, $n) Get-SessionNotice -SessionId $s -ConfigDir $d -Now $n } $script:sid $script:normal $script:now | Should -BeNullOrEmpty
-    }
-    It 'runs in the account folder holding the transcript, without syncing it' {
-        $a3 = Join-Path $script:up '.claude-accounts\aiagent3'
-        Remove-Item -LiteralPath (Join-Path $script:normal 'projects') -Recurse -Force
-        Write-Utf8 (Join-Path $a3 "projects\D--proj\$($script:sid).jsonl") ('{"type":"user","cwd":' + ($script:cwd | ConvertTo-Json) + '}')
-        Invoke-TestPoll @(New-PromptRequest) @{ (Key $a3) = 'dev@example.com' }
-        (Get-Result).body.p_status | Should -Be 'started'
-        $script:launches[0].script | Should -Match ([regex]::Escape("`$env:CLAUDE_CONFIG_DIR='" + $a3 + "'"))
-        Test-Path -LiteralPath (Join-Path $a3 'settings.json') | Should -BeFalse
-        Test-Path -LiteralPath (Join-Path $env:CLAUDE_MONITOR_HOME 'config.json') | Should -BeTrue
-        (Get-Content -Raw -LiteralPath (Join-Path $env:CLAUDE_MONITOR_HOME 'config.json')) | Should -Not -Match 'aiagent3'
-    }
-    It 'fails with not_signed_in before any notice, stop or launch when the folder is signed out' {
-        Invoke-TestPoll @(New-PromptRequest) @{}
-        $script:events.ToArray() | Should -Be @('call:switch_result')
-        (Get-Result).body.p_status | Should -Be 'failed'
-        (Get-Result).body.p_reason | Should -Be 'not_signed_in'
-        Test-Path -LiteralPath (Join-Path $env:CLAUDE_MONITOR_HOME "state\$($script:sid).json") | Should -BeFalse
-        Test-Path -LiteralPath $script:promptFile | Should -BeFalse
-    }
-    It 'fails with not_signed_in before any notice, stop or launch when the folder is signed in to another account' {
-        Invoke-TestPoll @(New-PromptRequest) @{ (Key $script:normal) = 'someone.else@example.com' }
-        $script:events.ToArray() | Should -Be @('call:switch_result')
-        (Get-Result).body.p_status | Should -Be 'failed'
-        (Get-Result).body.p_reason | Should -Be 'not_signed_in'
-        Test-Path -LiteralPath (Join-Path $env:CLAUDE_MONITOR_HOME "state\$($script:sid).json") | Should -BeFalse
-        Test-Path -LiteralPath $script:promptFile | Should -BeFalse
-    }
-    It 'compares the signed-in email with the request email ignoring case' {
-        Invoke-TestPoll @(New-PromptRequest) @{ (Key $script:normal) = 'Dev@Example.COM' }
-        (Get-Result).body.p_status | Should -Be 'started'
-    }
+Describe 'stale prompt files' {
     It 'each poll deletes prompt files older than 60 minutes and keeps newer ones' {
         $dir = Join-Path $env:CLAUDE_MONITOR_HOME 'prompts'
         $old = Join-Path $dir '7.txt'
@@ -561,74 +460,6 @@ Describe 'prompt requests' {
         (Get-Item -LiteralPath $old).LastWriteTimeUtc = $nowUtc.AddMinutes(-120)
         Invoke-SwitchPoll -Call { param($Rpc, $Body) throw 'offline' } -Run (New-FakeRun @{}) -Now $nowUtc
         Test-Path -LiteralPath $old | Should -BeFalse
-    }
-    It 'rejects a prompt that is too long, empty or not text: bad_request, nothing launched' {
-        $signed = @{ (Key $script:normal) = 'dev@example.com' }
-        foreach ($p in ('x' * 2001), '   ', $null, 42) {
-            Invoke-TestPoll @(New-PromptRequest -Prompt $p) $signed
-            $script:events.ToArray() | Should -Be @('call:switch_result')
-            (Get-Result).body.p_reason | Should -Be 'bad_request'
-        }
-    }
-    It 'accepts a prompt of exactly 2000 characters, counting an emoji as one' {
-        $p = ('x' * 1999) + [char]::ConvertFromUtf32(0x1F600)
-        Invoke-TestPoll @(New-PromptRequest -Prompt $p) @{ (Key $script:normal) = 'dev@example.com' }
-        (Get-Result).body.p_status | Should -Be 'started'
-        [IO.File]::ReadAllText($script:promptFile, [Text.Encoding]::UTF8) | Should -BeExactly $p
-    }
-    It 'rejects a bad session id and an unknown kind: bad_request' {
-        Invoke-TestPoll @(New-PromptRequest -SessionId 'x; calc') @{ (Key $script:normal) = 'dev@example.com' }
-        (Get-Result).body.p_reason | Should -Be 'bad_request'
-        $r = New-PromptRequest
-        $r.kind = 'shell'
-        Invoke-TestPoll @($r) @{ (Key $script:normal) = 'dev@example.com' }
-        (Get-Result).body.p_reason | Should -Be 'bad_request'
-        $script:events.ToArray() | Should -Be @('call:switch_result')
-    }
-    It 'fails with launch_error before any notice when no claude.exe is installed' {
-        Mock Find-ClaudeExe -ModuleName Switch { $null }
-        Invoke-TestPoll @(New-PromptRequest) @{ (Key $script:normal) = 'dev@example.com' }
-        $script:events.ToArray() | Should -Be @('call:switch_result')
-        (Get-Result).body.p_reason | Should -Be 'launch_error'
-    }
-    It 'fails with launch_error and writes no prompt file when the old process will not stop' {
-        Invoke-TestPoll @(New-PromptRequest) @{ (Key $script:normal) = 'dev@example.com' } -Stop { param($SessionId) $script:events.Add('stop'); 'still_running' }
-        (Get-Result).body.p_status | Should -Be 'failed'
-        (Get-Result).body.p_reason | Should -Be 'launch_error'
-        $script:launches.Count | Should -Be 0
-        Test-Path -LiteralPath $script:promptFile | Should -BeFalse
-    }
-    It 'removes the prompt file when the window cannot be opened' {
-        $script:pollCalls = New-Object Collections.Generic.List[object]
-        $script:pollReply = [pscustomobject]@{ requests = @(New-PromptRequest); logins_due = $false }
-        $f = New-Fakes
-        $call = { param($Rpc, $Body) if ($Rpc -eq 'next_switch') { return $script:pollReply }; $script:calls.Add(@{ rpc = $Rpc; body = $Body }); 'ok' }
-        Invoke-SwitchPoll -Call $call -Run (New-FakeRun @{ (Key $script:normal) = 'dev@example.com' }) -Now $script:now -Launch { param($Cwd, $Script) throw 'no powershell' } -Notify $f.Notify -Sleep $f.Sleep -Stop $f.Stop
-        (Get-Result).body.p_reason | Should -Be 'launch_error'
-        Test-Path -LiteralPath $script:promptFile | Should -BeFalse
-    }
-    It 'a mixed batch (one switch, one prompt) shows one toast and waits once' {
-        $sid2 = '1c7b2a0f-4d3e-4f60-9b8c-2d3e4f5a6b7c'
-        Write-Utf8 (Join-Path $script:normal "projects\D--proj\$sid2.jsonl") ('{"type":"user","cwd":' + ($script:cwd | ConvertTo-Json) + '}')
-        Invoke-TestPoll @((New-Request -Id 1), (New-PromptRequest -Id 50 -SessionId $sid2)) @{ (Key $script:normal) = 'dev@example.com' }
-        $ev = $script:events.ToArray()
-        @($ev | Where-Object { $_ -like 'notify:*' }) | Should -Be @('notify:Claude monitor|Joe is moving "Fix the login bug" to aiagent7. Sign in when the new window opens.')
-        @($ev | Where-Object { $_ -like 'sleep:*' }) | Should -Be @('sleep:30')
-        @($ev | Where-Object { $_ -like 'stop:*' }) | Should -Be @("stop:$($script:sid)", "stop:$sid2")
-        @(Get-Result | ForEach-Object { $_.body.p_status }) | Should -Be @('needs_sign_in', 'started')
-        (Get-Content -LiteralPath (Join-Path $env:CLAUDE_MONITOR_HOME "state\$sid2.json") -Raw -Encoding UTF8 | ConvertFrom-Json).prompt_request_id | Should -Be 50
-    }
-    It 'treats a request without kind as a switch' {
-        $r = New-Request
-        Invoke-TestPoll @($r) @{}
-        (Get-Result).body.p_status | Should -Be 'needs_sign_in'
-    }
-    It 'never logs the prompt text' {
-        Invoke-TestPoll @(New-PromptRequest -Prompt 'secret plan alpha') @{ (Key $script:normal) = 'dev@example.com' }
-        Invoke-TestPoll @(New-PromptRequest -Prompt 'secret plan alpha') @{}
-        $log = Get-Content -LiteralPath (Join-Path $env:CLAUDE_MONITOR_HOME 'reporter.log') -Raw
-        $log | Should -Match 'started'
-        $log | Should -Not -Match 'secret plan'
     }
 }
 

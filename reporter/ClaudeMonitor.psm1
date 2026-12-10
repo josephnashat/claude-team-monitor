@@ -1,6 +1,6 @@
 Set-StrictMode -Version Latest
 
-$script:ReporterVersion = '1.2.1'
+$script:ReporterVersion = '1.3.0'
 $script:MaxStr = 500
 
 function Get-ReporterVersion { return $script:ReporterVersion }
@@ -714,4 +714,4 @@ function Add-PromptAnswerToOutbox {
 }
 
 
-Export-ModuleMember -Function Save-SessionNotice, Save-SessionPrompt, Get-SessionNotice, Find-ClaudeProcess, Save-SessionProcess, Get-SessionProcess, Stop-SessionProcess, Save-SessionAccount, Get-SessionAccount, Get-ConfigDirKey, Get-ConfigDirEntries, Resolve-ClaudeConfigDir, Get-PreviousStatusline, Get-Prop, Invoke-ReportCall, Invoke-RpcCall, Send-OutboxPayload, Get-LastAssistantText, Add-PromptAnswerToOutbox, Get-ClaudeAccount, Get-GitBranch, Get-DeviceContext, New-ReportPayload, Test-ShouldSend, Write-ReporterLog, Get-ReporterVersion, Get-ReporterHome, Read-ReporterConfig, Read-StdinJson, Add-ReportToOutbox
+Export-ModuleMember -Function Save-SessionNotice, Save-SessionPrompt, Get-SessionNotice, Find-ClaudeProcess, Save-SessionProcess, Get-SessionProcess, Stop-SessionProcess, Save-SessionAccount, Get-SessionAccount, Get-ConfigDirKey, Get-ConfigDirEntries, Resolve-ClaudeConfigDir, Get-PreviousStatusline, Get-Prop, Get-ProcessInfo, ConvertTo-ProcessStart, Invoke-ReportCall, Invoke-RpcCall, Send-OutboxPayload, Get-LastAssistantText, Add-PromptAnswerToOutbox, Get-ClaudeAccount, Get-GitBranch, Get-DeviceContext, New-ReportPayload, Test-ShouldSend, Write-ReporterLog, Get-ReporterVersion, Get-ReporterHome, Read-ReporterConfig, Read-StdinJson, Add-ReportToOutbox

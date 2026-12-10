@@ -404,7 +404,7 @@ Describe 'switch task' {
     It 'install copies the switch files and registers the task once with the vbs path' {
         $e = New-Env
         (Install $e).Code | Should -Be 0
-        foreach ($f in 'switch.ps1', 'switch-launch.vbs', 'Switch.psm1', 'Update.psm1') { Test-Path (Join-Path $e.Home $f) | Should -BeTrue }
+        foreach ($f in 'switch.ps1', 'switch-launch.vbs', 'Switch.psm1', 'Messages.psm1', 'Update.psm1') { Test-Path (Join-Path $e.Home $f) | Should -BeTrue }
         Task-Log $e | Should -Be @('register ' + (Join-Path $e.Home 'switch-launch.vbs'))
         $r = Install $e
         $r.Out | Should -Match 'Scheduled task skipped \(test log mode\)\.'

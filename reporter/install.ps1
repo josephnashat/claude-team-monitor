@@ -82,7 +82,7 @@ try {
     # 1. Copy scripts.
     New-Item -ItemType Directory -Path $reporterHome -Force | Out-Null
     if ((Resolve-Path -LiteralPath $PSScriptRoot).Path -ne (Resolve-Path -LiteralPath $reporterHome).Path) {
-        foreach ($f in 'ClaudeMonitor.psm1', 'statusline.ps1', 'hook.ps1', 'send.ps1', 'notify.ps1', 'uninstall.ps1', 'SettingsHelpers.ps1', 'switch.ps1', 'switch-launch.vbs', 'Switch.psm1', 'Update.psm1') {
+        foreach ($f in 'ClaudeMonitor.psm1', 'statusline.ps1', 'hook.ps1', 'send.ps1', 'notify.ps1', 'uninstall.ps1', 'SettingsHelpers.ps1', 'switch.ps1', 'switch-launch.vbs', 'Switch.psm1', 'Messages.psm1', 'Update.psm1') {
             Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination (Join-Path $reporterHome $f) -Force
         }
     }
