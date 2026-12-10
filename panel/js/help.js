@@ -19,56 +19,26 @@ function updateHelp() {
     h('p', null, 'Download the latest ZIP, unzip it, and open PowerShell in its reporter folder. Then run:'),
     commandBox('Update command', UPDATE_COMMAND),
     h('p', null, 'It reuses the saved settings, so you do not need a new device. If the PC was installed with -ConfigDir, add -ConfigDir "<folder>". Then restart Claude Code.'),
-    h('p', { class: 'muted' }, 'Reporter 1.1.0 or newer is needed for switching, and 1.2.0 for sending prompts. PCs on an older reporter show the badge "Update the reporter" on the Overview and in Setup.'));
+    h('p', { class: 'muted' }, 'Reporter 1.3.0 or newer is needed for messages. PCs on an older reporter show the badge "Update the reporter" on the Overview and in Setup.'));
 }
 
-function switchHelp() {
-  return card('Switch a stuck session',
-    h('p', null, 'When a session stops because its account hit a limit, you can move it to another free account. Press ', h('strong', null, 'Switch'),
-      ' on the session. If an account has several stuck sessions on one PC, press ', h('strong', null, 'Switch these N'), '.'),
-    h('p', null, 'The list shows three groups: ', h('strong', null, 'Ready now'), ' (this PC is already signed in to that account), ',
-      h('strong', null, 'Needs a sign-in on the PC once'), ', and ', h('strong', null, 'Not available'),
-      ' (at a limit or in use somewhere else; you cannot pick these).'),
-    h('h3', null, 'Auto switch'),
-    h('p', null, 'Nobody has to do anything when the PC already has that account\'s login. If it does not, Auto switch automatically asks the developer to sign in, just like Send to developer.'),
-    h('h3', null, 'Send to developer'),
-    h('p', null, 'The developer sees a Windows pop-up and a notice in the Claude status line. 30 seconds later the stuck window closes and the same conversation reopens in a new window. If that account is not signed in on that PC yet, the new window shows Anthropic\'s normal sign-in page and the developer signs in once.'),
-    h('h3', null, 'Telegram messages'),
+function messagesHelp() {
+  return card('Messages to developers',
+    h('p', null, 'Open ', h('strong', null, 'Messages'), ' to write to the developer on a PC. They see your message in a small window on that PC. You can write a Task or a Note (up to 1000 characters). Replies show here.'),
     h('ul', null,
-      h('li', null, '🔁 switching has started.'),
-      h('li', null, '🔑 the session is waiting for a sign-in on that PC.'),
-      h('li', null, '✅ done, the session now runs on the new account.'),
-      h('li', null, '⚠️ the switch failed, or the developer signed in to a different account than the one chosen.'),
-      h('li', null, '⌛ the switch expired because nothing happened in time (for example the PC was off).')),
-    h('h3', null, 'Good to know'),
-    h('ul', null,
-      h('li', null, 'The stuck window\'s Claude Code is closed. If it ran in a Windows Terminal tab, the tab stays open with a plain prompt and can be closed.'),
-      h('li', null, 'If Claude asks to approve something, the new window waits for a person.'),
-      h('li', null, 'Logins end after a while. Then that account goes back to "Needs a sign-in" for that PC.'),
-      h('li', null, 'Each account gets its own folder on the PC: ', code('%USERPROFILE%\\.claude-accounts\\<label>'), '.'),
-      h('li', null, 'The monitor never sees passwords or sign-in codes. Signing in always happens on Anthropic\'s own page.'),
-      h('li', null, 'Moving work between seats to keep going past limits is a grey area under Anthropic\'s terms. You accepted this risk.')));
+      h('li', null, 'Press ', h('strong', null, 'Cancel'), ' on a message to take it back while it is still open.'),
+      h('li', null, 'Badges: Sent, Seen, Replied, Done, Cancelled, Expired. A message nobody answers expires after 3 days. Text is removed after 7 days.'),
+      h('li', null, 'The PC needs reporter 1.3.0 or newer. Otherwise the page says "Update the reporter on this PC first".'),
+      h('li', null, 'Messages never start Claude and use no Claude usage. The window tells the developer never to type a password or sign-in code.')));
 }
 
 function sessionTableHelp() {
   return card('The session table',
-    h('p', null, 'On the Overview, each account row shows ', h('strong', null, 'N sessions ▾'), '. Press it to see that account\'s sessions with a tick box each. The account page has the same table. The boxes work per account.'),
-    h('p', null, 'A grey row cannot be picked, and says why: busy working, update the reporter on this PC, moved to another account, switch in progress, or account at limit (switch it instead).'),
+    h('p', null, 'On the Overview, each account row shows ', h('strong', null, 'N sessions ▾'), '. Press it to see that account\'s sessions with a tick box each. The account page has the same table.'),
     h('ul', null,
-      h('li', null, h('strong', null, 'Switch selected (n)'), ' moves the ticked sessions to another account. Only one PC at a time.'),
-      h('li', null, h('strong', null, 'Send prompt to selected (n)'), ' sends a message to the ticked sessions.'),
-      h('li', null, 'In the account list, an account that needs a sign-in shows only Send to developer. A limit that already ended shows "5h reset" or "week reset".')));
-}
-
-function promptHelp() {
-  return card('Send a prompt',
-    h('p', null, 'Tick sessions, press ', h('strong', null, 'Send prompt to selected (n)'), ', type your message (up to 2000 characters) and press Send prompt.'),
-    h('p', null, 'The developer sees a pop-up and has 30 seconds. Then that session\'s Claude Code window closes and reopens with your prompt. The first answer shows in the table: "Prompt sent ... → answered ..." (open it to read).'),
-    h('ul', null,
-      h('li', null, 'The prompt and the answer are kept for 7 days. Nothing else from the conversation is stored.'),
-      h('li', null, 'Telegram only says 💬 answered, ⚠️ failed or ⌛ expired. It never shows the text.'),
-      h('li', null, 'The PC needs reporter 1.2.0 and Claude Code installed with the standard installer (claude.exe). With an npm install, prompts cannot arrive (switching still works).'),
-      h('li', null, 'An account at its limit cannot take a prompt. Switch the session instead.')));
+      h('li', null, h('strong', null, 'Message'), ' on a row writes to that session\'s PC about that session.'),
+      h('li', null, h('strong', null, 'Ask developer to switch (n)'), ' asks the developer to move the ticked sessions to another account. Pick the account and check the text. The developer moves the session by hand. Nothing switches automatically.'),
+      h('li', null, 'A grey row cannot be picked, and says why (for example, update the reporter on this PC first).')));
 }
 
 function publishHelp() {
@@ -105,5 +75,5 @@ function removeHelp() {
 export function renderHelp(main) {
   stopPage();
   main.replaceChildren(h('h1', null, 'Help'),
-    installHelp(), updateHelp(), switchHelp(), sessionTableHelp(), promptHelp(), publishHelp(), notifyHelp(), warningsHelp(), removeHelp());
+    installHelp(), updateHelp(), messagesHelp(), sessionTableHelp(), publishHelp(), notifyHelp(), warningsHelp(), removeHelp());
 }

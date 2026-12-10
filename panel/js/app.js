@@ -4,6 +4,7 @@ import { h } from './dom.js';
 import { renderOverview, stopOverview } from './overview.js';
 import { renderAccount } from './account.js';
 import { renderDemand } from './demand.js';
+import { renderMessages } from './messages.js';
 import { renderSetup } from './setup.js';
 import { renderHelp } from './help.js';
 import { stopPage } from './page.js';
@@ -14,6 +15,7 @@ const ACCOUNT_RE = /^account-[0-9a-f-]{36}$/i;
 const routes = {
   overview: renderOverview,
   demand: renderDemand,
+  messages: renderMessages,
   setup: renderSetup,
   help: renderHelp,
 };

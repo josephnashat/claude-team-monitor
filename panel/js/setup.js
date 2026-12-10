@@ -2,6 +2,7 @@ import { db } from './db.js';
 import { h } from './dom.js';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import { withTimeout, onStop, stopPage, check, fmtDate } from './page.js';
+import { openMessageDialog } from './messages.js';
 import { ago, optionalResult, needsUpdate, FALLBACK_REPORTER_VERSION } from './logic.js';
 
 // Run an async action, showing its outcome in a status element.
@@ -235,7 +236,9 @@ function deviceRow(v, now, refresh) {
       } }, 'Confirm revoke'),
       ' ', h('button', { type: 'button', class: 'link', onclick: showButton }, 'Cancel'), status);
   };
-  const showButton = () => cell.replaceChildren(h('button', { type: 'button', onclick: askConfirm }, 'Revoke'), status);
+  const showButton = () => cell.replaceChildren(
+    h('button', { type: 'button', onclick: () => openMessageDialog({ deviceId: v.id, deviceName: v.name }) }, 'Message'), ' ',
+    h('button', { type: 'button', onclick: askConfirm }, 'Revoke'), status);
   const signedIn = v.revoked_at ? null : signedInText(v, now);
   const askDelete = () => {
     cell.replaceChildren(h('span', null, `Delete ${v.name}? Its past sessions stay, shown as "unknown device". `),

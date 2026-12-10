@@ -242,160 +242,52 @@ export function optionalResult(query, ms) {
   return Promise.race([settled, timeout]).finally(() => clearTimeout(t));
 }
 
-// ---- Account switch ----
+// ---- Messages ----
 
-const SWITCH_MIN_VERSION = '1.1.0';
+export const MESSAGE_MAX = 1000;
+const MESSAGE_MIN_VERSION = '1.3.0';
 
-// A session can be moved when its device runs reporter >= 1.1.0 (and is not revoked), the
-// session has not ended, and it is not working-and-fresh (same rule as the database).
-export function switchable(session, device, now, idleAlertHours = 3) {
-  if (!session || !device || device.revoked_at != null) return false;
-  if (!device.reporter_version || semverLt(device.reporter_version, SWITCH_MIN_VERSION)) return false;
-  if (session.state === 'ended' || session.ended_at != null) return false;
-  const staleMs = 2 * (Number(idleAlertHours) || 3) * HOUR;
-  const fresh = session.state === 'working'
-    && (session.last_working_at == null || ms(now) - ms(session.last_working_at) <= staleMs);
-  return !fresh;
+// One state per message; the first that applies wins.
+export function messageState(m) {
+  if (m.cancelled_at) return 'cancelled';
+  if (m.expired_at) return 'expired';
+  if (m.done_at) return 'done';
+  if (m.replied_at) return 'replied';
+  if (m.seen_at) return 'seen';
+  return 'sent';
 }
 
-// Sessions are unique per (session_id, account_id), so after a switch the old row stays (not
-// ended) under the old account. That row cannot be switched again (request_switch refuses it):
-// true when `sessions` holds a newer row for the same PC and session under another account, or
-// the session's latest switch request is done to another account.
-export function movedAway(session, sessions, latestRequest) {
-  if (!session) return false;
-  const seen = ms(session.last_seen_at);
-  for (const o of sessions || []) {
-    if (o === session || o.id === session.id) continue;
-    if (o.device_id === session.device_id && o.session_id === session.session_id
-        && o.account_id !== session.account_id && ms(o.last_seen_at) > seen) return true;
+const STATE_TEXT = { cancelled: 'Cancelled', expired: 'Expired', done: 'Done', replied: 'Replied', seen: 'Seen', sent: 'Sent' };
+export const messageStateText = (state) => STATE_TEXT[state] || String(state ?? '');
+
+// A message is open (can still be cancelled) until it is cancelled, expired or done.
+export const messageOpen = (m) => !m.cancelled_at && !m.expired_at && !m.done_at;
+
+// Why a message cannot be sent to this device, else null.
+export function messageBlockReason(device) {
+  if (!device || device.revoked_at != null) return 'This PC is revoked';
+  if (!device.reporter_version || semverLt(device.reporter_version, MESSAGE_MIN_VERSION)) {
+    return 'Update the reporter on this PC first';
   }
-  return latestRequest?.status === 'done' && latestRequest.to_account !== session.account_id;
-}
-
-// Per (device, account) with two or more switchable sessions: the "Switch these N" groups.
-// `latestRequest(session)` gives the session's latest switch request, if known.
-export function stuckGroups(sessions, devices, now, idleAlertHours = 3, latestRequest = () => undefined) {
-  const byId = new Map((devices || []).map((d) => [d.id, d]));
-  const groups = new Map();
-  for (const s of sessions || []) {
-    if (!switchable(s, byId.get(s.device_id), now, idleAlertHours)) continue;
-    if (movedAway(s, sessions, latestRequest(s))) continue;
-    const key = `${s.device_id}|${s.account_id}`;
-    const g = groups.get(key) || { device_id: s.device_id, account_id: s.account_id, session_ids: [] };
-    g.session_ids.push(s.id);
-    groups.set(key, g);
-  }
-  return [...groups.values()].filter((g) => g.session_ids.length >= 2);
-}
-
-// switch_options() result -> accounts split by group, in server order.
-export function optionGroups(options) {
-  const out = { ready: [], sign_in: [], unavailable: [] };
-  for (const a of options?.accounts || []) if (out[a.group]) out[a.group].push(a);
-  return out;
-}
-
-// Status line for a switch request; `label` is the target account's label.
-export function switchStatusText(req, label) {
-  switch (req?.status) {
-    case 'pending': return 'Waiting for the PC…';
-    case 'picked_up': return 'PC is switching…';
-    case 'started': return `Started on ${label}`;
-    case 'needs_sign_in': return `Waiting for sign-in to ${label}`;
-    case 'done': return `Running on ${label}`;
-    case 'failed': return `Failed: ${req.reason || 'unknown'}`;
-    case 'wrong_account': return 'Signed in to another account';
-    case 'expired': return 'Expired';
-    case 'cancelled': return 'Cancelled';
-    default: return String(req?.status ?? '');
-  }
-}
-
-// ---- Session table ----
-
-const PROMPT_MIN_VERSION = '1.2.0';
-const OPEN_STATUSES = new Set(['pending', 'picked_up', 'started', 'needs_sign_in']);
-const updateReporter = 'update the reporter on this PC';
-
-const accountLabel = (accountsById, id) => {
-  const a = accountsById instanceof Map ? accountsById.get(id) : accountsById?.[id];
-  return a?.label ?? 'another account';
-};
-
-// Why a row cannot be selected for a switch (or a prompt, with minVersion/limit), else null.
-// An open prompt never blocks a switch (the switch replaces it); it blocks another prompt.
-function blockReason(session, device, ctx, minVersion, forPrompt) {
-  const { now, idleAlertHours = 3, sessions = [], requests = [], accountsById, blockedAccountIds } = ctx || {};
-  const mine = requests.filter((r) => r.device_id === session.device_id && r.session_id === session.session_id);
-  const latestSwitch = mine.filter((r) => r.kind !== 'prompt')
-    .reduce((a, r) => (!a || ms(r.updated_at ?? 0) >= ms(a.updated_at ?? 0) ? r : a), null);
-  if (movedAway(session, sessions, latestSwitch)) {
-    const newer = sessions.find((o) => o !== session && o.id !== session.id
-      && o.device_id === session.device_id && o.session_id === session.session_id
-      && o.account_id !== session.account_id && ms(o.last_seen_at) > ms(session.last_seen_at));
-    return `moved to ${accountLabel(accountsById, newer ? newer.account_id : latestSwitch.to_account)}`;
-  }
-  if (mine.some((r) => OPEN_STATUSES.has(r.status) && (forPrompt || r.kind !== 'prompt'))) return 'switch in progress';
-  const staleMs = 2 * (Number(idleAlertHours) || 3) * HOUR;
-  const busy = session.state === 'working'
-    && (session.last_working_at == null || ms(now) - ms(session.last_working_at) <= staleMs);
-  if (busy) return 'busy working';
-  if (forPrompt && (blockedAccountIds instanceof Set ? blockedAccountIds.has(session.account_id)
-    : (blockedAccountIds || []).includes(session.account_id))) return 'account at limit: switch it instead';
-  if (!device?.reporter_version || semverLt(device.reporter_version, minVersion)) return updateReporter;
   return null;
 }
 
-export function rowBlockReason(session, device, ctx) {
-  return blockReason(session, device, ctx, SWITCH_MIN_VERSION, false);
+export function messageTextError(text) {
+  const t = String(text ?? '').trim();
+  if (t === '') return 'Write a message';
+  if (t.length > MESSAGE_MAX) return `Too long (max ${MESSAGE_MAX} characters)`;
+  return null;
 }
 
-export function promptBlockReason(session, device, ctx) {
-  return blockReason(session, device, ctx, PROMPT_MIN_VERSION, true);
-}
+export const switchMessageText = (title, label) => `Please move "${title}" to ${label}.`;
 
-// Cancel is offered for a switch while pending, for a prompt until it ends (cancel_switch matches).
-export function cancellable(req) {
-  if (!req) return false;
-  return req.kind === 'prompt' ? ['pending', 'picked_up', 'started'].includes(req.status) : req.status === 'pending';
-}
-
-// HH:MM on a 24-hour clock; hourCycle h23 never renders midnight as 24:05 (hour12: false can).
-export const HM_OPTIONS = Object.freeze({ hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-export function clockHM(ts) {
-  return ts == null ? '' : new Date(ms(ts)).toLocaleTimeString('en-US', HM_OPTIONS);
-}
-
-export function limitText(pct, resetsAt, now, name) {
-  if (pct == null) return `${name} -`;
-  if (resetsAt != null && ms(resetsAt) < ms(now)) return `${name} reset`;
-  return `${name} ${pct}%`;
-}
-
-export function promptStatusText(req) {
-  switch (req?.status) {
-    case 'pending': return 'Prompt waiting for the PC…';
-    case 'picked_up': return 'PC is opening the session…';
-    case 'started': return 'Waiting for the answer…';
-    case 'answered': {
-      const t = req.answered_at ?? req.updated_at;
-      return `Answered ${clockHM(t)}`;
-    }
-    case 'failed': return `Prompt failed: ${req.reason || 'unknown'}`;
-    case 'expired': return 'Prompt expired';
-    case 'cancelled': return 'Cancelled';
-    default: return String(req?.status ?? '');
+// Thread of one PC, oldest first: Joe's messages, their replies and /notify-joe notes (both from the PC).
+export function threadItems(messages, notifications) {
+  const out = [];
+  for (const m of messages || []) {
+    out.push({ at: m.created_at, who: 'joe', item: m });
+    if (m.replied_at) out.push({ at: m.replied_at, who: 'pc', item: m });
   }
-}
-
-// Accounts with a 5-hour or weekly window at 100% and a future reset (as account_blocked() reads
-// account_status; unresolved limit events are left to the server, which refuses those too).
-export function atLimitAccountIds(statusRows, now) {
-  const out = new Set();
-  const hit = (pct, resetsAt) => pct != null && pct >= 100 && resetsAt != null && ms(resetsAt) > ms(now);
-  for (const s of statusRows || []) {
-    if (hit(s.five_hour_pct, s.five_hour_resets_at) || hit(s.seven_day_pct, s.seven_day_resets_at)) out.add(s.account_id);
-  }
-  return out;
+  for (const n of notifications || []) out.push({ at: n.created_at, who: 'pc', item: n });
+  return out.sort((p, q) => ms(p.at) - ms(q.at));
 }

@@ -1,7 +1,7 @@
 process.env.TZ = 'UTC';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, switchable, stuckGroups, optionGroups, switchStatusText, movedAway, rowBlockReason, promptBlockReason, limitText, promptStatusText, atLimitAccountIds, needsUpdate, cancellable, clockHM, HM_OPTIONS, latestReporterVersion, FALLBACK_REPORTER_VERSION } from '../js/logic.js';
+import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, needsUpdate, latestReporterVersion, FALLBACK_REPORTER_VERSION } from '../js/logic.js';
 
 const now = new Date('2026-12-08T12:00:00Z');
 const minAgo = (m) => new Date(now.getTime() - m * 60000).toISOString();
@@ -244,194 +244,63 @@ test('optionalResult: a rejected query becomes { data: null, error }, a result p
   assert.deepEqual(await optionalResult({ then: (res) => res(ok) }, 1000), ok);
 });
 
-const dev = (extra = {}) => ({ id: 1, name: 'PC', reporter_version: '1.1.0', revoked_at: null, ...extra });
-const ssn = (extra = {}) => ({ id: 10, device_id: 1, account_id: 5, state: 'limited', last_working_at: null, ended_at: null, ...extra });
-const hoursAgo = (h) => new Date(now.getTime() - h * 3600000).toISOString();
+import { messageState, messageStateText, messageBlockReason, MESSAGE_MAX, messageTextError, switchMessageText, threadItems } from '../js/logic.js';
 
-test('switchable: needs reporter >= 1.1.0, a live device, and a session that is not ended or working', () => {
-  assert.equal(switchable(ssn(), dev(), now, 3), true);
-  assert.equal(switchable(ssn(), dev({ reporter_version: '1.0.0' }), now, 3), false);
-  assert.equal(switchable(ssn(), dev({ reporter_version: '1.2.0' }), now, 3), true);
-  assert.equal(switchable(ssn(), dev({ reporter_version: null }), now, 3), false);
-  assert.equal(switchable(ssn(), dev({ revoked_at: minAgo(5) }), now, 3), false);
-  assert.equal(switchable(ssn(), undefined, now, 3), false);
-  assert.equal(switchable(ssn({ state: 'ended' }), dev(), now, 3), false);
-  assert.equal(switchable(ssn({ ended_at: minAgo(1) }), dev(), now, 3), false);
-  assert.equal(switchable(ssn({ state: 'idle' }), dev(), now, 3), true);
+const mdev = (v = '1.3.0', extra = {}) => ({ id: 'd1', reporter_version: v, revoked_at: null, ...extra });
+
+test('messageState: cancelled, expired, done, replied, seen, sent in that order', () => {
+  const t = '2026-12-08T10:00:00Z';
+  assert.equal(messageState({}), 'sent');
+  assert.equal(messageState({ seen_at: t }), 'seen');
+  assert.equal(messageState({ seen_at: t, replied_at: t }), 'replied');
+  assert.equal(messageState({ seen_at: t, replied_at: t, done_at: t }), 'done');
+  assert.equal(messageState({ done_at: t, expired_at: t }), 'expired');
+  assert.equal(messageState({ expired_at: t, cancelled_at: t, done_at: t }), 'cancelled');
 });
 
-test('switchable: working is blocked only while fresh (within 2 x idle hours)', () => {
-  assert.equal(switchable(ssn({ state: 'working', last_working_at: minAgo(10) }), dev(), now, 3), false);
-  assert.equal(switchable(ssn({ state: 'working', last_working_at: hoursAgo(1) }), dev(), now, 3), false);
-  assert.equal(switchable(ssn({ state: 'working', last_working_at: hoursAgo(7) }), dev(), now, 3), true);
-  assert.equal(switchable(ssn({ state: 'working', last_working_at: hoursAgo(5) }), dev(), now, 3), false);
-  assert.equal(switchable(ssn({ state: 'working', last_working_at: hoursAgo(5) }), dev(), now, 2), true);
+test('messageStateText: one word per state', () => {
+  const words = { cancelled: 'Cancelled', expired: 'Expired', done: 'Done', replied: 'Replied', seen: 'Seen', sent: 'Sent' };
+  for (const [k, v] of Object.entries(words)) assert.equal(messageStateText(k), v);
 });
 
-test('stuckGroups: one group per device and account with at least two switchable sessions', () => {
-  const devices = [dev(), dev({ id: 2, name: 'Old', reporter_version: '1.0.0' })];
-  const sessions = [
-    ssn({ id: 1 }), ssn({ id: 2, state: 'idle' }), ssn({ id: 3, state: 'ended' }),
-    ssn({ id: 4, account_id: 6 }),
-    ssn({ id: 5, device_id: 2 }), ssn({ id: 6, device_id: 2 }),
-    ssn({ id: 7, state: 'working', last_working_at: minAgo(1) }),
+test('messageBlockReason: revoked wins, reporter below 1.3.0 is blocked', () => {
+  assert.equal(messageBlockReason(mdev('1.3.0')), null);
+  assert.equal(messageBlockReason(mdev('1.10.0')), null);
+  assert.equal(messageBlockReason(mdev('1.2.1')), 'Update the reporter on this PC first');
+  assert.equal(messageBlockReason(mdev(null)), 'Update the reporter on this PC first');
+  assert.equal(messageBlockReason(mdev('1.3.0', { revoked_at: minAgo(1) })), 'This PC is revoked');
+  assert.equal(messageBlockReason(mdev('1.0.0', { revoked_at: minAgo(1) })), 'This PC is revoked');
+});
+
+test('messageTextError: 1 to 1000 characters after trimming', () => {
+  assert.equal(MESSAGE_MAX, 1000);
+  assert.equal(messageTextError('   '), 'Write a message');
+  assert.equal(messageTextError('\n\t '), 'Write a message');
+  assert.equal(messageTextError(''), 'Write a message');
+  assert.equal(messageTextError('a'), null);
+  assert.equal(messageTextError('a'.repeat(1000)), null);
+  assert.equal(messageTextError('a'.repeat(1001)), 'Too long (max 1000 characters)');
+  assert.equal(messageTextError(`  ${'a'.repeat(1000)}  `), null);
+});
+
+test('switchMessageText', () => {
+  assert.equal(switchMessageText('Fix login', 'aiagent7'), 'Please move "Fix login" to aiagent7.');
+});
+
+test('threadItems: Joe messages, replies and notifications in time order', () => {
+  const msgs = [
+    { id: 1, text: 'one', created_at: '2026-12-08T10:00:00Z', replied_at: '2026-12-08T10:30:00Z', reply: 'ok' },
+    { id: 2, text: 'two', created_at: '2026-12-08T11:00:00Z', replied_at: null, reply: null },
   ];
-  assert.deepEqual(stuckGroups(sessions, devices, now, 3), [{ device_id: 1, account_id: 5, session_ids: [1, 2] }]);
-  assert.deepEqual(stuckGroups([], devices, now, 3), []);
-  assert.deepEqual(stuckGroups(null, null, now, 3), []);
-});
-
-test('optionGroups: splits by group and keeps server order', () => {
-  const o = (id, group) => ({ id, group });
-  const out = optionGroups({ accounts: [o(1, 'unavailable'), o(2, 'ready'), o(3, 'sign_in'), o(4, 'ready')] });
-  assert.deepEqual(out.ready.map((a) => a.id), [2, 4]);
-  assert.deepEqual(out.sign_in.map((a) => a.id), [3]);
-  assert.deepEqual(out.unavailable.map((a) => a.id), [1]);
-  assert.deepEqual(optionGroups(null), { ready: [], sign_in: [], unavailable: [] });
-});
-
-test('switchStatusText(req, label): one text per status', () => {
-  const t = (status, extra = {}) => switchStatusText({ status, ...extra }, 'Acme');
-  assert.equal(t('pending'), 'Waiting for the PC…');
-  assert.equal(t('picked_up'), 'PC is switching…');
-  assert.equal(t('started'), 'Started on Acme');
-  assert.equal(t('needs_sign_in'), 'Waiting for sign-in to Acme');
-  assert.equal(t('done'), 'Running on Acme');
-  assert.equal(t('failed', { reason: 'no_cwd' }), 'Failed: no_cwd');
-  assert.equal(t('failed'), 'Failed: unknown');
-  assert.equal(t('failed', { reason: null }), 'Failed: unknown');
-  assert.equal(t('wrong_account'), 'Signed in to another account');
-  assert.equal(t('expired'), 'Expired');
-  assert.equal(t('cancelled'), 'Cancelled');
-  assert.equal(t('mystery'), 'mystery');
-});
-
-test('movedAway: a row whose session now runs under another account is not switchable', () => {
-  const sid = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
-  const oldRow = ssn({ id: 1, session_id: sid, account_id: 5, last_seen_at: minAgo(60) });
-  const newRow = ssn({ id: 2, session_id: sid, account_id: 6, last_seen_at: minAgo(1) });
-  const otherPc = ssn({ id: 3, session_id: sid, account_id: 7, device_id: 2, last_seen_at: minAgo(0) });
-  const sameAcct = ssn({ id: 4, session_id: sid, account_id: 5, last_seen_at: minAgo(0) });
-  // A newer row for the same PC and session under another account.
-  assert.equal(movedAway(oldRow, [oldRow, newRow]), true);
-  assert.equal(movedAway(newRow, [oldRow, newRow]), false);
-  assert.equal(movedAway(oldRow, [oldRow]), false);
-  assert.equal(movedAway(oldRow, [oldRow, otherPc]), false);
-  assert.equal(movedAway(oldRow, [oldRow, sameAcct]), false);
-  assert.equal(movedAway(oldRow, null), false);
-  // The latest request for the session is done to another account.
-  const req = (extra) => ({ device_id: 1, session_id: sid, status: 'done', to_account: 6, ...extra });
-  assert.equal(movedAway(oldRow, [oldRow], req()), true);
-  assert.equal(movedAway(newRow, [newRow], req()), false);
-  assert.equal(movedAway(oldRow, [oldRow], req({ status: 'started' })), false);
-  assert.equal(movedAway(oldRow, [oldRow], req({ status: 'failed' })), false);
-  assert.equal(movedAway(oldRow, [oldRow], undefined), false);
-  assert.equal(movedAway(undefined, [oldRow]), false);
-});
-
-test('stuckGroups: leaves out sessions that moved to another account', () => {
-  const sid = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
-  const sessions = [
-    ssn({ id: 1, session_id: sid, last_seen_at: minAgo(60) }),
-    ssn({ id: 2, session_id: 'b', last_seen_at: minAgo(5) }),
-    ssn({ id: 3, session_id: 'c', last_seen_at: minAgo(5) }),
-    ssn({ id: 9, session_id: sid, account_id: 6, last_seen_at: minAgo(1) }),
-  ];
-  assert.deepEqual(stuckGroups(sessions, [dev()], now, 3), [{ device_id: 1, account_id: 5, session_ids: [2, 3] }]);
-  const done = { device_id: 1, session_id: 'b', status: 'done', to_account: 6 };
-  assert.deepEqual(stuckGroups(sessions, [dev()], now, 3, (s) => (s.session_id === 'b' ? done : undefined)), []);
-});
-
-// ---- Session table logic ----
-const pdev = (v = '1.2.0', extra = {}) => ({ id: 'd1', reporter_version: v, revoked_at: null, ...extra });
-const prow = (extra = {}) => ({ id: 's1', device_id: 'd1', session_id: 'abc', account_id: 'a1', state: 'idle', last_seen_at: minAgo(1), last_working_at: null, ended_at: null, ...extra });
-const pctx = (extra = {}) => ({ now, idleAlertHours: 3, sessions: [], requests: [], accountsById: new Map([['a2', { label: 'Beta' }]]), blockedAccountIds: new Set(), ...extra });
-
-test('rowBlockReason: null when idle on a 1.1.0 device', () => {
-  assert.equal(rowBlockReason(prow(), pdev('1.1.0'), pctx()), null);
-});
-test('rowBlockReason: update the reporter below 1.1.0', () => {
-  assert.equal(rowBlockReason(prow(), pdev('1.0.9'), pctx()), 'update the reporter on this PC');
-});
-test('rowBlockReason: busy working (fresh) but stale working is fine', () => {
-  assert.equal(rowBlockReason(prow({ state: 'working', last_working_at: minAgo(5) }), pdev(), pctx()), 'busy working');
-  assert.equal(rowBlockReason(prow({ state: 'working', last_working_at: minAgo(7 * 60) }), pdev(), pctx()), null);
-});
-test('rowBlockReason: switch in progress from an open switch request', () => {
-  for (const status of ['pending', 'picked_up', 'started', 'needs_sign_in']) {
-    const requests = [{ device_id: 'd1', session_id: 'abc', kind: 'switch', status, updated_at: minAgo(1) }];
-    assert.equal(rowBlockReason(prow(), pdev(), pctx({ requests })), 'switch in progress');
-  }
-  const closed = [{ device_id: 'd1', session_id: 'abc', kind: 'switch', status: 'failed', updated_at: minAgo(1) }];
-  assert.equal(rowBlockReason(prow(), pdev(), pctx({ requests: closed })), null);
-  const other = [{ device_id: 'd1', session_id: 'zzz', kind: 'switch', status: 'pending', updated_at: minAgo(1) }];
-  assert.equal(rowBlockReason(prow(), pdev(), pctx({ requests: other })), null);
-});
-test('rowBlockReason: an open prompt never blocks a switch, but blocks another prompt', () => {
-  for (const status of ['pending', 'picked_up', 'started']) {
-    const requests = [{ device_id: 'd1', session_id: 'abc', kind: 'prompt', status, updated_at: minAgo(1) }];
-    assert.equal(rowBlockReason(prow(), pdev(), pctx({ requests })), null);
-    assert.equal(promptBlockReason(prow(), pdev(), pctx({ requests })), 'switch in progress');
-  }
-  const sw = [{ device_id: 'd1', session_id: 'abc', kind: 'switch', status: 'started', updated_at: minAgo(1) }];
-  assert.equal(promptBlockReason(prow(), pdev(), pctx({ requests: sw })), 'switch in progress');
-});
-test('cancellable: switches while pending, prompts while pending, picked_up or started', () => {
-  const c = (kind, status) => cancellable({ kind, status });
-  assert.deepEqual(['pending', 'picked_up', 'started', 'needs_sign_in', 'done'].map((st) => c('switch', st)),
-    [true, false, false, false, false]);
-  assert.deepEqual(['pending', 'picked_up', 'started', 'answered', 'failed', 'expired', 'cancelled'].map((st) => c('prompt', st)),
-    [true, true, true, false, false, false, false]);
-  assert.equal(cancellable({ status: 'pending' }), true);
-  assert.equal(cancellable(null), false);
-});
-test('clockHM: 24-hour HH:MM with hourCycle h23 (never 24:05)', () => {
-  assert.deepEqual(HM_OPTIONS, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-  assert.equal(clockHM('2026-12-08T00:05:00Z'), '00:05');
-  assert.equal(clockHM('2026-12-08T13:42:00Z'), '13:42');
-  assert.equal(clockHM(null), '');
-  assert.equal(promptStatusText({ status: 'answered', answered_at: '2026-12-08T00:05:00Z' }), 'Answered 00:05');
-});
-test('rowBlockReason: moved to <label> (newer row, or done request); beats the other reasons', () => {
-  const newer = prow({ id: 's2', account_id: 'a2', last_seen_at: minAgo(0) });
-  assert.equal(rowBlockReason(prow(), pdev('1.0.0'), pctx({ sessions: [prow(), newer] })), 'moved to Beta');
-  const done = [{ device_id: 'd1', session_id: 'abc', kind: 'switch', status: 'done', to_account: 'a2', updated_at: minAgo(1) }];
-  assert.equal(rowBlockReason(prow(), pdev(), pctx({ requests: done })), 'moved to Beta');
-});
-test('promptBlockReason: needs 1.2.0 and an account under its limit', () => {
-  assert.equal(promptBlockReason(prow(), pdev('1.2.0'), pctx()), null);
-  assert.equal(promptBlockReason(prow(), pdev('1.1.0'), pctx()), 'update the reporter on this PC');
-  assert.equal(promptBlockReason(prow(), pdev('1.2.0'), pctx({ blockedAccountIds: new Set(['a1']) })), 'account at limit: switch it instead');
-  assert.equal(promptBlockReason(prow(), pdev('1.2.0'), pctx({ blockedAccountIds: ['a1'] })), 'account at limit: switch it instead');
-  assert.equal(rowBlockReason(prow(), pdev('1.2.0'), pctx({ blockedAccountIds: new Set(['a1']) })), null);
-});
-test('limitText', () => {
-  assert.equal(limitText(null, null, now, '5h'), '5h -');
-  assert.equal(limitText(40, minAgo(1), now, '5h'), '5h reset');
-  assert.equal(limitText(40, new Date(now.getTime() + 60000).toISOString(), now, 'Wk'), 'Wk 40%');
-  assert.equal(limitText(40, null, now, 'Wk'), 'Wk 40%');
-});
-test('promptStatusText: one text per status', () => {
-  const t = (status, extra = {}) => promptStatusText({ status, ...extra });
-  assert.equal(t('pending'), 'Prompt waiting for the PC…');
-  assert.equal(t('picked_up'), 'PC is opening the session…');
-  assert.equal(t('started'), 'Waiting for the answer…');
-  assert.equal(t('answered', { answered_at: '2026-12-08T09:05:00Z' }), 'Answered 09:05');
-  assert.equal(t('failed', { reason: 'not_signed_in' }), 'Prompt failed: not_signed_in');
-  assert.equal(t('failed'), 'Prompt failed: unknown');
-  assert.equal(t('expired'), 'Prompt expired');
-  assert.equal(t('cancelled'), 'Cancelled');
-});
-test('atLimitAccountIds: a window at 100% with a future reset', () => {
-  const soon = new Date(now.getTime() + 60000).toISOString();
-  const rows = [
-    { account_id: 'a1', five_hour_pct: 100, five_hour_resets_at: soon, seven_day_pct: 10, seven_day_resets_at: soon },
-    { account_id: 'a2', five_hour_pct: 20, five_hour_resets_at: soon, seven_day_pct: 100, seven_day_resets_at: soon },
-    { account_id: 'a3', five_hour_pct: 100, five_hour_resets_at: minAgo(1), seven_day_pct: 99, seven_day_resets_at: soon },
-    { account_id: 'a4', five_hour_pct: 100, five_hour_resets_at: null, seven_day_pct: null, seven_day_resets_at: null },
-  ];
-  assert.deepEqual([...atLimitAccountIds(rows, now)].sort(), ['a1', 'a2']);
-  assert.equal(atLimitAccountIds(null, now).size, 0);
+  const notes = [{ id: 9, text: 'hi', created_at: '2026-12-08T10:10:00Z' }];
+  const out = threadItems(msgs, notes);
+  assert.deepEqual(out.map((i) => [i.who, i.at]), [
+    ['joe', '2026-12-08T10:00:00Z'], ['pc', '2026-12-08T10:10:00Z'],
+    ['pc', '2026-12-08T10:30:00Z'], ['joe', '2026-12-08T11:00:00Z'],
+  ]);
+  assert.equal(out[2].item.reply, 'ok');
+  assert.equal(out[1].item.id, 9);
+  assert.deepEqual(threadItems(null, null), []);
 });
 
 test('needsUpdate compares the device version to the published one', () => {

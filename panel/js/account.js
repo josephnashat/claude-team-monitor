@@ -1,6 +1,6 @@
 import { db } from './db.js';
 import { h } from './dom.js';
-import { liveState, ago, toCsv, groupTotals, atLimitAccountIds, optionalResult, latestReporterVersion } from './logic.js';
+import { liveState, ago, toCsv, groupTotals, optionalResult, latestReporterVersion } from './logic.js';
 import { mountPage, check, fmtDate, fmtDuration } from './page.js';
 import { sessionContext, sessionTable } from './overview.js';
 
@@ -12,7 +12,6 @@ const CSV_COLUMNS = ['title', 'device', 'win_user', 'cwd', 'branch', 'local_ip',
   'started_at', 'ended_at', 'duration_min', 'model', 'input_tokens', 'output_tokens', 'cost_usd'];
 const NONE = '(none)';
 const LIVE_WINDOW_MS = 10 * 60000;
-const REQUEST_LIMIT = 500;
 const OPTIONAL_TIMEOUT_MS = 8000;
 
 export function renderAccount(main, routeName) {
@@ -22,7 +21,7 @@ export function renderAccount(main, routeName) {
   const load = async () => {
     const since = new Date(Date.now() - state.days * 86400000).toISOString();
     const liveSince = new Date(Date.now() - LIVE_WINDOW_MS).toISOString();
-    const [acct, sessions, history, events, devices, settings, live, accounts, status, release] = await Promise.all([
+    const [acct, sessions, history, events, devices, settings, live, release] = await Promise.all([
       db.from('accounts').select('*').eq('id', id).maybeSingle(),
       db.from('sessions').select('*').eq('account_id', id).gte('started_at', since)
         .order('started_at', { ascending: false }).limit(SESSION_LIMIT),
@@ -34,31 +33,12 @@ export function renderAccount(main, routeName) {
       db.from('settings').select('idle_alert_hours').eq('id', 1).maybeSingle(),
       db.from('sessions').select('*').eq('account_id', id).neq('state', 'ended').gte('last_seen_at', liveSince)
         .order('last_seen_at', { ascending: false }),
-      db.from('accounts').select('id, label'),
-      db.from('account_status').select('*').eq('account_id', id),
       // Optional: a failed or slow load falls back to the built-in version for the outdated badge.
       optionalResult(db.from('reporter_release').select('version').eq('id', 1).maybeSingle(), OPTIONAL_TIMEOUT_MS),
     ]);
-    check(acct, sessions, history, events, devices, settings, live, accounts, status);
-    // Rows of the live sessions under any account, and their switch and prompt requests: a session
-    // that moved to another account keeps its old row here, which cannot be switched again.
-    const openIds = [...new Set(live.data.map((s) => s.session_id))];
-    let peers = [];
-    let requests = [];
-    if (openIds.length) {
-      const [rows, reqs] = await Promise.all([
-        db.from('sessions').select('id, device_id, session_id, account_id, last_seen_at').in('session_id', openIds),
-        db.from('switch_requests').select('*').in('session_id', openIds)
-          .order('created_at', { ascending: false }).limit(REQUEST_LIMIT),
-      ]);
-      check(rows);
-      peers = rows.data;
-      // Optional: without requests only the newer-row rule applies and no prompt answers show.
-      requests = reqs.error ? [] : reqs.data;
-    }
+    check(acct, sessions, history, events, devices, settings, live);
     return { now: new Date(), acct: acct.data, sessions: sessions.data, history: history.data,
-      idleHours: settings.data?.idle_alert_hours, live: live.data, peers, requests,
-      labels: new Map(accounts.data.map((a) => [a.id, a.label])), status: status.data,
+      idleHours: settings.data?.idle_alert_hours, live: live.data,
       events: events.data, devices: new Map(devices.data.map((d) => [d.id, d.name])),
       deviceRows: devices.data, latestReporter: latestReporterVersion(release) };
   };
@@ -136,9 +116,7 @@ function draw(main, d, state, reload) {
         opts(projects, state.project, 'All projects'))));
 
   const ctx = sessionContext({
-    now: d.now, idle: d.idleHours, sessions: [...d.live, ...d.peers], requests: d.requests,
-    labels: d.labels, devices: d.deviceRows, blocked: atLimitAccountIds(d.status, d.now), refresh: reload,
-    latestReporter: d.latestReporter,
+    now: d.now, idle: d.idleHours, devices: d.deviceRows, refresh: reload, latestReporter: d.latestReporter,
   });
   const liveRows = d.live.filter((s) => liveState([s], d.now, d.idleHours) !== 'offline');
   const liveSection = h('section', null,
