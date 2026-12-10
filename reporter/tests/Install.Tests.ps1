@@ -328,11 +328,14 @@ Describe 'uninstall.ps1' {
         $psi.UseShellExecute = $false
         $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
         $psi.EnvironmentVariables['CLAUDE_MONITOR_HOME'] = $e.Home
+        # Never touch the real Task Scheduler (this test once removed the developer's real task).
+        $psi.EnvironmentVariables['CLAUDE_MONITOR_SWITCH_TASK_LOG'] = ($e.Home + '.tasklog')
         $p = [Diagnostics.Process]::Start($psi)
         $p.StandardOutput.ReadToEnd() | Out-Null; $p.StandardError.ReadToEnd() | Out-Null
         $p.WaitForExit()
         $p.ExitCode | Should -Be 0
         Test-Path $e.Home | Should -BeFalse
+        Get-Content ($e.Home + '.tasklog') | Should -Contain 'unregister'
         (Read-Json $e.Settings).PSObject.Properties['hooks'] | Should -BeNullOrEmpty
     }
     It 'restores the previous status line verbatim, including extra fields' {
