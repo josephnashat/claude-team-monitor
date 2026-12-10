@@ -114,7 +114,7 @@ Describe 'New-ReportPayload' {
     }
     It 'maps the captured status line' {
         $p = New-ReportPayload -Event 'status' -HookInput $script:in -Account $script:acct -Device $script:dev
-        $p.v | Should -Be '1.3.0'
+        $p.v | Should -Be '1.3.1'
         $p.event | Should -Be 'status'
         $p.limits.seven_day.pct | Should -Be 34
         $p.limits.five_hour.resets_at | Should -Be 1796728800
