@@ -87,7 +87,9 @@ try {
     }
 
     # Quick replies: one click sends a ready-made answer (the window then closes like Send reply).
-    $null = New-Label -Text 'Quick reply:' -Y ($y + 6)
+    # Narrow label: a full-width label sits on top of the buttons and hides their text.
+    $quickLabel = New-Label -Text 'Quick reply:' -Y ($y + 6)
+    $quickLabel.Width = 76
     $quick = @()
     $x = 90
     foreach ($q in @('On it', 'Need help', "Can't now")) {

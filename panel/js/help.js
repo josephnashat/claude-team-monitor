@@ -34,7 +34,7 @@ function messagesHelp() {
       h('li', null, 'Messages never start Claude and use no Claude usage.'),
       h('li', null, h('strong', null, 'Never send passwords or sign-in codes in a message. Send codes by phone.'), ' The window also tells the developer never to type one.'),
       h('li', null, h('code', null, '/notify-joe'), ' messages from developers also show on the Messages page, under that PC.')),
-    h('p', null, h('strong', null, 'What the developer sees: '), 'a window called "Message from Joe" with your text, quick replies (On it, Need help, Can''t now), a box to reply, and the buttons Send reply, Done and Later. Later hides it for 30 minutes. Replies come to you here and on Telegram.'));
+    h('p', null, h('strong', null, 'What the developer sees: '), 'a window called "Message from Joe" with your text, quick replies (On it, Need help, Can’t now), a box to reply, and the buttons Send reply, Done and Later. Later hides it for 30 minutes. Replies come to you here and on Telegram.'));
 }
 
 function sessionTableHelp() {
