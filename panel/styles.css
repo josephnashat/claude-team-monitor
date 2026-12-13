@@ -242,3 +242,8 @@ tr.blocked td.pick label { cursor: not-allowed; }
 @media (max-width: 800px) {
   td.pick small { max-width: none; }
 }
+
+/* PCs page */
+.pc-problems { margin: .3rem 0 0; padding-left: 1rem; font-size: .85em; }
+.pc-problems li { margin: .1rem 0; }
+

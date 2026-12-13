@@ -101,7 +101,7 @@ insert into limit_events (account_id, device_id, win, at, resets_at)
   values (:'bak1', :'d1', 'five_hour', '2026-12-04 10:00+00', '2026-12-04 15:00+00');
 select matches(weekly_summary('2026-12-01+00', '2026-12-08+00'), 'backup-1 \(backup\): 2\.5h active · 1600 tokens · top: alpha · limit hits: 1',
   'weekly_summary_lines: backup line');
-select matches(weekly_summary('2026-12-01+00', '2026-12-08+00'), 'Ran out most: pc-1 \(1 times\)$',
+select matches(weekly_summary('2026-12-01+00', '2026-12-08+00'), 'Ran out most: pc-1 \(1 times\)\nBy PC: ',
   'weekly_summary_lines: ran out most');
 
 -- invalid summary_tz must not abort the rest of maintenance

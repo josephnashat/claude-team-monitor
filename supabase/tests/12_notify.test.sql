@@ -18,7 +18,7 @@ select is(notify(:'tok', jsonb_build_object('account', jsonb_build_object('email
   'project', 'proj', 'text', '  Tests are green  ', 'condition', 'tests pass')), 'ok', 'notify_ok_queues_alert: ok');
 reset role;
 select is((select message from alerts where key = 'notify:' || (select min(id) from notifications)),
-  E'\U0001F4E3 pc-1 \u00b7 Main 1 (proj): Tests are green\nCondition met: tests pass',
+  E'\U0001F4E3 pc-1 \u00b7 Main 1 (proj): Tests are green\nCondition: tests pass',
   'notify_ok_queues_alert: exact message with condition');
 select is((select account_id from notifications where text = 'Tests are green'), :'acct'::uuid,
   'notify_ok_queues_alert: account resolved, text trimmed');

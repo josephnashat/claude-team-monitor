@@ -353,3 +353,23 @@ test('checkLate: late only after 30 minutes without a check; never-checked is no
   assert.equal(checkLate({ last_poll_at: null }, now), false);
   assert.equal(checkLate(null, now), false);
 });
+
+import { usageDaily, unusedAccounts } from '../js/logic.js';
+
+test('usageDaily: sums hours per day by kind, sorted by day', () => {
+  assert.deepEqual(usageDaily([
+    { day: '2026-12-12', label: 'B1', kind: 'backup', hours: 1.25 },
+    { day: '2026-12-11', label: 'M1', kind: 'main', hours: 2 },
+    { day: '2026-12-12', label: 'M1', kind: 'main', hours: 3.5 },
+    { day: '2026-12-12', label: 'M2', kind: 'main', hours: '0.5' },
+  ]), [
+    { day: '2026-12-11', main: 2, backup: 0 },
+    { day: '2026-12-12', main: 4, backup: 1.25 },
+  ]);
+  assert.deepEqual(usageDaily(null), []);
+});
+
+test('unusedAccounts: labels with no hours', () => {
+  assert.deepEqual(unusedAccounts([{ label: 'A', hours: 0 }, { label: 'B', hours: 1.2 }, { label: 'C', hours: null }]), ['A', 'C']);
+  assert.deepEqual(unusedAccounts(undefined), []);
+});

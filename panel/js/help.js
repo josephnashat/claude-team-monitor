@@ -71,6 +71,24 @@ function warningsHelp() {
     h('p', null, 'The Overview shows warnings when something looks wrong. Press the ✕ on a warning to hide it. It comes back if the problem happens again.'));
 }
 
+function telegramHelp() {
+  return card('Message a PC from Telegram',
+    h('p', null, 'Write to the monitor bot in your Telegram chat. The text arrives on the PC as a message window, the same as from the Messages page. The bot answers "Sent to ..." or says why not.'),
+    h('ul', null,
+      h('li', null, 'Reply to any alert about a PC (for example "💬 Walid replied ..."): your reply goes to that PC.'),
+      h('li', null, code('/msg Walid please switch to AI-2'), ' sends to one PC (the name as on the PCs page, any letter case).'),
+      h('li', null, code('/all stand-up in 5 minutes'), ' sends to every PC that can receive messages.'),
+      h('li', null, code('/pcs'), ' lists the PC names; ', code('/help'), ' shows these commands. Type ', code('/'), ' in the chat for the menu.'),
+      h('li', null, 'Only your chat is accepted, and Telegram must send the secret the monitor gave it. Never send passwords or sign-in codes.')));
+}
+
+function reportsHelp() {
+  return card('Usage, PCs and the weekly report',
+    h('ul', null,
+      h('li', null, h('strong', null, 'Usage'), ': hours, tokens and limit hits per account and per PC, and hours per day, for 7, 30 or 90 days. "Not used" lists accounts nobody used.'),
+      h('li', null, h('strong', null, 'PCs'), ': each PC with its version, last report, last check, signed-in accounts, open messages and problems from the last 7 days, with a Message button.'),
+      h('li', null, h('strong', null, 'Weekly report'), ' (Telegram, on the day and hour set in Setup): per account, the busiest PC, hours per PC and a "Needs attention" list (old reporter, stopped check, not seen for 7+ days).')));
+}
 function removeHelp() {
   return card('Remove an account login from a PC',
     h('p', null, 'Logins stay on the PC until you remove them. To remove one by hand, open PowerShell on that PC and run this (put the account label in place of <label>):'),
@@ -81,5 +99,5 @@ function removeHelp() {
 export function renderHelp(main) {
   stopPage();
   main.replaceChildren(h('h1', null, 'Help'),
-    installHelp(), updateHelp(), messagesHelp(), sessionTableHelp(), publishHelp(), notifyHelp(), warningsHelp(), removeHelp());
+    installHelp(), updateHelp(), messagesHelp(), sessionTableHelp(), publishHelp(), notifyHelp(), telegramHelp(), reportsHelp(), warningsHelp(), removeHelp());
 }

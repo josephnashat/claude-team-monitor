@@ -310,3 +310,19 @@ export function threadItems(messages, notifications) {
   for (const n of notifications || []) out.push({ at: n.created_at, who: 'pc', item: n });
   return out.sort((p, q) => ms(p.at) - ms(q.at));
 }
+
+// Usage page: hours per local day, main and backup accounts stacked. `daily` rows are
+// { day, label, kind, hours } from usage_summary(); missing days are not filled in here.
+export function usageDaily(daily) {
+  const byDay = new Map();
+  for (const r of daily || []) {
+    const d = byDay.get(r.day) || { day: r.day, main: 0, backup: 0 };
+    d[r.kind === 'backup' ? 'backup' : 'main'] += Number(r.hours) || 0;
+    byDay.set(r.day, d);
+  }
+  return [...byDay.values()].sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0))
+    .map((d) => ({ day: d.day, main: Math.round(d.main * 100) / 100, backup: Math.round(d.backup * 100) / 100 }));
+}
+
+// Accounts nobody used in the period (for "Not used" on the Usage page).
+export const unusedAccounts = (accounts) => (accounts || []).filter((a) => !(Number(a.hours) > 0)).map((a) => a.label);

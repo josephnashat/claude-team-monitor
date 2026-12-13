@@ -172,6 +172,12 @@ After 1.2.0, PCs can update themselves, but only when you approve a version. Thi
 
 **One manual update first.** Every PC must be updated to 1.2.0 or newer by hand once (the update command in step 8). After that, updates arrive by themselves.
 
+## Message a PC from Telegram, Usage and PCs pages
+
+- **Telegram:** in the bot chat, reply to any alert about a PC, or write `/msg <PC> <text>`, `/all <text>`, `/pcs` or `/help`. The text becomes a message on that PC (same as the Messages page). Telegram calls the database function `telegram_update` directly (no extra server); it checks Telegram's secret header (vault secret `telegram_webhook_secret`) and your chat id. To connect the bot once, run as the database owner: `select telegram_set_webhook('https://<project-ref>.supabase.co/rest/v1/rpc/telegram_update?apikey=<anon-key>');` (also sets the `/` command menu).
+- **Usage page:** hours, tokens and limit hits per account and per PC, and hours per day (7, 30 or 90 days).
+- **PCs page:** version, last report, last check, signed-in accounts, open messages and recent problems per PC.
+- **Weekly report:** now also lists hours per PC and a "Needs attention" line.
 ## 11. Troubleshooting
 
 - **The panel does not load or says it cannot reach the database:** free Supabase projects pause after a week without use. Open the Supabase dashboard and press **Restore project**, wait a few minutes, and reload.
