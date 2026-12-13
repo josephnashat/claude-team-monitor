@@ -757,6 +757,7 @@ function Invoke-SwitchPoll {
         [scriptblock]$Update = { param($Offer, $Call) Invoke-ReporterUpdate -Offer $Offer -Call $Call -Folders (Get-NormalFolders) }
     )
     Remove-StalePromptFiles -Now $Now
+    Save-PollStamp -Now $Now
     try {
         try { $r = & $Call 'next_switch' @{} } catch { Write-ReporterLog ('switch poll: ' + $_.Exception.GetType().Name); return }
         $err = Get-Prop $r @('error')

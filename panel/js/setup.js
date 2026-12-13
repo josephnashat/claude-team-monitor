@@ -3,7 +3,7 @@ import { h } from './dom.js';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import { withTimeout, onStop, stopPage, check, fmtDate } from './page.js';
 import { openMessageDialog } from './messages.js';
-import { ago, optionalResult, needsUpdate, FALLBACK_REPORTER_VERSION } from './logic.js';
+import { ago, optionalResult, needsUpdate, checkLate, FALLBACK_REPORTER_VERSION } from './logic.js';
 
 // Run an async action, showing its outcome in a status element.
 async function act(status, fn, okText, btn) {
@@ -206,7 +206,7 @@ function devicesSection() {
         }
       } }, field('New device name', input('name', '', { required: true })), h('button', { type: 'submit' }, 'Create'), status);
       const list = devices.length === 0 ? h('p', { class: 'muted' }, 'No devices.') : h('table', null,
-        h('thead', null, h('tr', null, ['Device', 'Reporter', 'Last seen', ''].map((c) => h('th', { scope: 'col' }, c)))),
+        h('thead', null, h('tr', null, ['Device', 'Reporter', 'Last seen', 'Last check', ''].map((c) => h('th', { scope: 'col' }, c)))),
         h('tbody', null, devices.map((v) => deviceRow(v, now, refresh))));
       return [create, tokenBox, list];
     });
@@ -256,6 +256,8 @@ function deviceRow(v, now, refresh) {
     h('td', { 'data-label': 'Device' }, h('strong', null, v.name), signedIn ? h('small', null, signedIn) : null),
     h('td', { 'data-label': 'Reporter' }, v.reporter_version || '-'),
     h('td', { 'data-label': 'Last seen' }, v.last_seen_at ? fmtDate(v.last_seen_at) : 'never'),
+    h('td', { 'data-label': 'Last check' }, v.last_poll_at ? fmtDate(v.last_poll_at) : 'never',
+      checkLate(v) && !v.revoked_at ? h('span', { class: 'badge outdated' }, 'Stopped') : null),
     cell);
 }
 

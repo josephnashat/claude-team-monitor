@@ -27,12 +27,14 @@ function messagesHelp() {
     h('p', null, 'Open ', h('strong', null, 'Messages'), ' to write to the developer on a PC. They see your message in a small window on that PC. You can write a Task or a Note (up to 1000 characters). Replies show here.'),
     h('ul', null,
       h('li', null, 'Press ', h('strong', null, 'Cancel'), ' on a message to take it back while it is still open.'),
+      h('li', null, h('strong', null, 'Message all PCs'), ' at the top sends the same message to every PC that can receive it. PCs on an old reporter are skipped and listed.'),
       h('li', null, 'Badges: Sent, Seen, Replied, Done, Cancelled, Expired. A message nobody answers expires after 3 days. Text is removed after 7 days.'),
       h('li', null, 'The PC needs reporter 1.3.0 or newer. Otherwise the page says "Update the reporter on this PC first".'),
+      h('li', null, 'A red "Background check stopped" badge means the PC has not checked for messages for 30 minutes. From reporter 1.3.2 the PC restarts it by itself the next time Claude Code is used, and Telegram warns you if it stays stopped while the PC is in use.'),
       h('li', null, 'Messages never start Claude and use no Claude usage.'),
       h('li', null, h('strong', null, 'Never send passwords or sign-in codes in a message. Send codes by phone.'), ' The window also tells the developer never to type one.'),
       h('li', null, h('code', null, '/notify-joe'), ' messages from developers also show on the Messages page, under that PC.')),
-    h('p', null, h('strong', null, 'What the developer sees: '), 'a window called "Message from Joe" with your text, a box to reply, and the buttons Send reply, Done and Later. Later hides it for 30 minutes. Replies come to you here and on Telegram.'));
+    h('p', null, h('strong', null, 'What the developer sees: '), 'a window called "Message from Joe" with your text, quick replies (On it, Need help, Can''t now), a box to reply, and the buttons Send reply, Done and Later. Later hides it for 30 minutes. Replies come to you here and on Telegram.'));
 }
 
 function sessionTableHelp() {
@@ -60,7 +62,7 @@ function notifyHelp() {
     h('p', null, 'Developers can message you from inside Claude Code:'),
     h('ul', null,
       h('li', null, code('/notify-joe <message>'), ' sends it now.'),
-      h('li', null, code('/notify-joe when <condition>: <message>'), ' sends it once the condition is verifiably true.')),
+      h('li', null, code('/notify-joe when <condition>: <message>'), ' sends it once the condition is verifiably true (or when Claude stops), with a short status from Claude: done or not, and the result. The message after the colon is optional.')),
     h('p', null, 'It uses a little of the account\'s usage, so it cannot run while that account is at its limit. The message can be 500 characters and the condition 200.'));
 }
 

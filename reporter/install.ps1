@@ -5,7 +5,8 @@ param(
     [string]$ConfigDir,
     [switch]$Silent,
     [switch]$SkipTestCall,
-    [switch]$SkipSwitchTask
+    [switch]$SkipSwitchTask,
+    [switch]$AllowAdmin
 )
 # User-level installer: copies the reporter to its home and wires it into Claude Code's settings.json.
 # No service or admin rights (one per-user scheduled task runs the account-switch runner); settings.json is merged, never replaced.
@@ -14,6 +15,12 @@ $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'ClaudeMonitor.psm1') -Force
 
 try {
+    # Run as administrator, the files and the scheduled task end up owned by the administrator and a
+    # later normal update cannot replace them (Access denied). -AllowAdmin overrides, for special cases.
+    if (-not $AllowAdmin -and (Test-RunningElevated)) {
+        throw 'Do not run the install as administrator. Close this window, open a normal PowerShell (not "Run as administrator") and run the same command again. Nothing was changed.'
+    }
+
     # Update mode: a re-run on a computer that already has the reporter reuses the values saved in
     # config.json for every parameter left out. Explicit values win per field.
     $cfgFile = Join-Path (Get-ReporterHome) 'config.json'

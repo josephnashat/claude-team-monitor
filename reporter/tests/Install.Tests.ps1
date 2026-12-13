@@ -14,6 +14,8 @@ BeforeAll {
         $psi.EnvironmentVariables['CLAUDE_MONITOR_HOME'] = $Home_
         # Never touch the real Task Scheduler: Register-/Unregister-SwitchTask only log their calls here.
         $psi.EnvironmentVariables['CLAUDE_MONITOR_SWITCH_TASK_LOG'] = ($Home_ + '.tasklog')
+        # Not elevated unless a test says so (the tests may run in an administrator window).
+        $psi.EnvironmentVariables['CLAUDE_MONITOR_FAKE_ELEVATED'] = '0'
         foreach ($k in $Env.Keys) { $psi.EnvironmentVariables[$k] = $Env[$k] }
         $p = [Diagnostics.Process]::Start($psi)
         $p.StandardInput.Close()
@@ -215,7 +217,7 @@ Describe 'install.ps1' {
         ($bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB) | Should -BeFalse
         $t = [IO.File]::ReadAllText($md, [Text.Encoding]::UTF8)
         $fwd = $e.Home -replace '\\', '/'
-        $t | Should -Match '^---\r?\ndescription: Notify Joe \(the monitor owner\) on Telegram and the dashboard, now or when a condition becomes true\r?\nargument-hint: \[when <condition>:\] <message>\r?\n---'
+        $t | Should -Match '^---\r?\ndescription: Notify Joe \(the monitor owner\) on Telegram and the dashboard, now or when a condition becomes true\r?\nargument-hint: \[when <condition>:\] \[<message>\]\r?\n---'
         $t.Contains('powershell -NoProfile -ExecutionPolicy Bypass -File "' + $fwd + '/notify.ps1" -Message ') | Should -BeTrue
         $t.Contains('$ARGUMENTS') | Should -BeTrue
         $t.Contains('{{REPORTER_HOME}}') | Should -BeFalse
@@ -235,6 +237,19 @@ Describe 'install.ps1' {
         $r = Invoke-Installer 'install.ps1' $e.Home @('-SupabaseUrl', 'http://x', '-ConfigDir', ('"' + $e.Cfg + '"'), '-Silent', '-SkipTestCall')
         $r.Code | Should -Not -Be 0
         Test-Path $e.Settings | Should -BeFalse
+    }
+    It 'refuses to run as administrator and changes nothing' {
+        $e = New-Env
+        $r = Invoke-Installer 'install.ps1' $e.Home @('-SupabaseUrl', 'http://127.0.0.1:9', '-AnonKey', 'anon', '-DeviceToken', 'cam_tok', '-ConfigDir', ('"' + $e.Cfg + '"'), '-Silent', '-SkipTestCall') -Env @{ CLAUDE_MONITOR_FAKE_ELEVATED = '1' }
+        $r.Code | Should -Be 1
+        $r.Err | Should -Match 'Do not run the install as administrator'
+        Test-Path $e.Settings | Should -BeFalse
+        Test-Path $e.Home | Should -BeFalse
+    }
+    It 'runs as administrator with -AllowAdmin' {
+        $e = New-Env
+        (Invoke-Installer 'install.ps1' $e.Home @('-SupabaseUrl', 'http://127.0.0.1:9', '-AnonKey', 'anon', '-DeviceToken', 'cam_tok', '-ConfigDir', ('"' + $e.Cfg + '"'), '-Silent', '-SkipTestCall', '-AllowAdmin') -Env @{ CLAUDE_MONITOR_FAKE_ELEVATED = '1' }).Code | Should -Be 0
+        Test-Path $e.Settings | Should -BeTrue
     }
 }
 

@@ -272,6 +272,25 @@ export function messageBlockReason(device) {
   return null;
 }
 
+// "Message all PCs": the PCs that can receive a message, and the others with the reason.
+export function broadcastTargets(devices) {
+  const targets = [];
+  const skipped = [];
+  for (const d of devices || []) {
+    const reason = messageBlockReason(d);
+    if (reason) skipped.push({ name: d.name, reason });
+    else targets.push(d);
+  }
+  return { targets, skipped };
+}
+
+// The PC's background check (updates and messages) is late after this many minutes.
+export const CHECK_LATE_MINUTES = 30;
+export function checkLate(device, now = Date.now()) {
+  if (!device?.last_poll_at) return false;
+  return now - new Date(device.last_poll_at).getTime() > CHECK_LATE_MINUTES * 60000;
+}
+
 export function messageTextError(text) {
   const t = String(text ?? '').trim();
   if (t === '') return 'Write a message';

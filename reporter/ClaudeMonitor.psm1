@@ -1,6 +1,6 @@
 Set-StrictMode -Version Latest
 
-$script:ReporterVersion = '1.3.1'
+$script:ReporterVersion = '1.3.2'
 $script:MaxStr = 500
 
 function Get-ReporterVersion { return $script:ReporterVersion }
@@ -539,6 +539,57 @@ function Write-ReporterLog {
     } catch { }
 }
 
+function Save-PollStamp {
+    # Written by every run of the background check (Invoke-SwitchPoll), network or not.
+    param([datetime]$Now = (Get-Date))
+    try { [IO.File]::WriteAllText((Join-Path (Get-StateDir) 'last-poll.txt'), $Now.ToUniversalTime().ToString('o')) } catch { }
+}
+
+function Invoke-SwitchTaskRepair {
+    # Self-repair, run by the detached sender after Claude Code activity: when the background check
+    # (scheduled task "ClaudeMonitor switch") has not run for 10 minutes, start it again, or
+    # re-register it when it is missing. Local only (a file read; Task Scheduler only when stale),
+    # at most one attempt per 10 minutes. Does nothing before the check has ever run on this PC.
+    # Returns 'ok', 'skipped', 'started', 'registered' or 'failed'. Never throws.
+    param(
+        [datetime]$Now = (Get-Date),
+        [scriptblock]$Exists = { [bool](Get-ScheduledTask -TaskName 'ClaudeMonitor switch' -ErrorAction SilentlyContinue) },
+        [scriptblock]$Start = { Start-ScheduledTask -TaskName 'ClaudeMonitor switch' },
+        [scriptblock]$Register = {
+            . (Join-Path (Get-ReporterHome) 'SettingsHelpers.ps1')
+            Register-SwitchTask (Join-Path (Get-ReporterHome) 'switch-launch.vbs')
+        }
+    )
+    try {
+        $dir = Get-StateDir
+        $poll = Join-Path $dir 'last-poll.txt'
+        if (-not (Test-Path -LiteralPath $poll -PathType Leaf)) { return 'skipped' }
+        $utc = $Now.ToUniversalTime()
+        $last = [datetime]::Parse(([IO.File]::ReadAllText($poll)).Trim(), $null, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+        if (($utc - $last).TotalMinutes -lt 10) { return 'ok' }
+        $mark = Join-Path $dir 'last-repair.txt'
+        if (Test-Path -LiteralPath $mark -PathType Leaf) {
+            $tried = [datetime]::Parse(([IO.File]::ReadAllText($mark)).Trim(), $null, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+            if (($utc - $tried).TotalMinutes -lt 10) { return 'skipped' }
+        }
+        [IO.File]::WriteAllText($mark, $utc.ToString('o'))
+        # Tests (custom home or task log mode) never touch the real Task Scheduler unless they
+        # pass their own -Start.
+        if (($env:CLAUDE_MONITOR_SWITCH_TASK_LOG -or $env:CLAUDE_MONITOR_HOME) -and -not $PSBoundParameters.ContainsKey('Start')) { return 'skipped' }
+        if (& $Exists) {
+            & $Start
+            Write-ReporterLog 'repair: background check had stopped, started it again'
+            return 'started'
+        }
+        & $Register
+        Write-ReporterLog 'repair: background check was missing, registered it again'
+        return 'registered'
+    } catch {
+        Write-ReporterLog ('repair failed: ' + $_.Exception.GetType().Name)
+        return 'failed'
+    }
+}
+
 function Read-ReporterConfig {
     $f = Join-Path (Get-ReporterHome) 'config.json'
     if (-not (Test-Path -LiteralPath $f)) { return $null }
@@ -730,4 +781,4 @@ function Add-PromptAnswerToOutbox {
 }
 
 
-Export-ModuleMember -Function Save-SessionNotice, Save-SessionPrompt, Get-SessionNotice, Find-ClaudeProcess, Save-SessionProcess, Get-SessionProcess, Stop-SessionProcess, Test-SessionRunning, Save-SessionAccount, Get-SessionAccount, Get-ConfigDirKey, Get-ConfigDirEntries, Resolve-ClaudeConfigDir, Get-PreviousStatusline, Get-Prop, Get-ProcessInfo, ConvertTo-ProcessStart, Invoke-ReportCall, Invoke-RpcCall, Send-OutboxPayload, Get-LastAssistantText, Add-PromptAnswerToOutbox, Get-ClaudeAccount, Get-GitBranch, Get-DeviceContext, New-ReportPayload, Test-ShouldSend, Write-ReporterLog, Get-ReporterVersion, Get-ReporterHome, Read-ReporterConfig, Read-StdinJson, Add-ReportToOutbox
+Export-ModuleMember -Function Save-PollStamp, Invoke-SwitchTaskRepair, Save-SessionNotice, Save-SessionPrompt, Get-SessionNotice, Find-ClaudeProcess, Save-SessionProcess, Get-SessionProcess, Stop-SessionProcess, Test-SessionRunning, Save-SessionAccount, Get-SessionAccount, Get-ConfigDirKey, Get-ConfigDirEntries, Resolve-ClaudeConfigDir, Get-PreviousStatusline, Get-Prop, Get-ProcessInfo, ConvertTo-ProcessStart, Invoke-ReportCall, Invoke-RpcCall, Send-OutboxPayload, Get-LastAssistantText, Add-PromptAnswerToOutbox, Get-ClaudeAccount, Get-GitBranch, Get-DeviceContext, New-ReportPayload, Test-ShouldSend, Write-ReporterLog, Get-ReporterVersion, Get-ReporterHome, Read-ReporterConfig, Read-StdinJson, Add-ReportToOutbox

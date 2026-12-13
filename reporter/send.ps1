@@ -22,6 +22,8 @@ try {
         Get-ChildItem -LiteralPath (Join-Path (Get-ReporterHome) 'state') -Filter *.json -ErrorAction SilentlyContinue |
             Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-7) } |
             Remove-Item -Force -ErrorAction SilentlyContinue
+        # Restart the background check if it stopped (local file check; at most every 10 minutes).
+        $null = Invoke-SwitchTaskRepair
     }
 } catch { }
 exit 0

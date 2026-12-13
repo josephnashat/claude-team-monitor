@@ -325,3 +325,31 @@ test('latestReporterVersion: the published release, else the built-in fallback',
   assert.equal(latestReporterVersion({ data: { version: '1.3.0' }, error: new Error('x') }), FALLBACK_REPORTER_VERSION);
   assert.equal(latestReporterVersion(undefined), FALLBACK_REPORTER_VERSION);
 });
+
+import { broadcastTargets, checkLate, CHECK_LATE_MINUTES } from '../js/logic.js';
+
+test('broadcastTargets: messages go only to PCs on 1.3.0+ that are not revoked', () => {
+  const r = broadcastTargets([
+    { name: 'a', reporter_version: '1.3.1', revoked_at: null },
+    { name: 'b', reporter_version: '1.2.1', revoked_at: null },
+    { name: 'c', reporter_version: null, revoked_at: null },
+    { name: 'd', reporter_version: '1.3.0', revoked_at: '2026-12-01T00:00:00Z' },
+  ]);
+  assert.deepEqual(r.targets.map((d) => d.name), ['a']);
+  assert.deepEqual(r.skipped, [
+    { name: 'b', reason: 'Update the reporter on this PC first' },
+    { name: 'c', reason: 'Update the reporter on this PC first' },
+    { name: 'd', reason: 'This PC is revoked' },
+  ]);
+  assert.deepEqual(broadcastTargets([]), { targets: [], skipped: [] });
+  assert.deepEqual(broadcastTargets(null), { targets: [], skipped: [] });
+});
+
+test('checkLate: late only after 30 minutes without a check; never-checked is not late', () => {
+  const now = Date.parse('2026-12-13T12:00:00Z');
+  assert.equal(CHECK_LATE_MINUTES, 30);
+  assert.equal(checkLate({ last_poll_at: '2026-12-13T11:31:00Z' }, now), false);
+  assert.equal(checkLate({ last_poll_at: '2026-12-13T11:29:00Z' }, now), true);
+  assert.equal(checkLate({ last_poll_at: null }, now), false);
+  assert.equal(checkLate(null, now), false);
+});

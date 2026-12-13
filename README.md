@@ -104,7 +104,7 @@ Telegram also sends "✅ <name> is available again (5-hour limit reset)" (or "we
 Developers can send you a message from inside Claude Code:
 
 - `/notify-joe <message>` sends it now.
-- `/notify-joe when <condition>: <message>` makes Claude keep working and send it only when the condition is true. If Claude cannot check the condition, it tells the developer instead.
+- `/notify-joe when <condition>: <message>` makes Claude keep working and notify Joe once: when the condition is true, or when it becomes impossible or Claude stops first. Claude adds a one-line status (done or not, and the result in a few words; never code, paths, output or secrets). The message after the colon is optional, e.g. `/notify-joe when the tests pass`.
 
 It arrives on Telegram as "📣 <PC> · <account> (<project>): <message>" (with "Condition met: ..." when there was a condition), and in a **Notifications** list on the Overview, where you can press **✕** to clear it.
 

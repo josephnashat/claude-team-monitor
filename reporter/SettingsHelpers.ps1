@@ -81,6 +81,14 @@ function Register-SwitchTask {
     Start-ScheduledTask -TaskName $script:SwitchTaskName
 }
 
+function Test-RunningElevated {
+    # True in a "Run as administrator" window (elevated token). A normal window of an admin account
+    # is not elevated under UAC. CLAUDE_MONITOR_FAKE_ELEVATED (tests) forces the answer.
+    if ($env:CLAUDE_MONITOR_FAKE_ELEVATED) { return $env:CLAUDE_MONITOR_FAKE_ELEVATED -eq '1' }
+    $p = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+    return $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
 function Test-SwitchTaskLogMode { return [bool]$env:CLAUDE_MONITOR_SWITCH_TASK_LOG }
 
 function Unregister-SwitchTask {

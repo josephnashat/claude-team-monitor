@@ -29,7 +29,7 @@ try {
     }
 
     $isSwitch = ($msg.kind -ceq 'switch' -and $msg.session_id -and $msg.email -and $msg.label)
-    $height = if ($isSwitch) { 660 } else { 440 }
+    $height = if ($isSwitch) { 700 } else { 480 }
     $form = New-Object Windows.Forms.Form
     $form.Text = 'Message from Joe'
     $form.ClientSize = New-Object Drawing.Size(460, $height)
@@ -86,6 +86,21 @@ try {
         $y += 38
     }
 
+    # Quick replies: one click sends a ready-made answer (the window then closes like Send reply).
+    $null = New-Label -Text 'Quick reply:' -Y ($y + 6)
+    $quick = @()
+    $x = 90
+    foreach ($q in @('On it', 'Need help', "Can't now")) {
+        $qb = New-Object Windows.Forms.Button
+        $qb.Text = $q
+        $qb.Location = New-Object Drawing.Point($x, $y)
+        $qb.Size = New-Object Drawing.Size(110, 28)
+        $form.Controls.Add($qb)
+        $quick += $qb
+        $x += 118
+    }
+    $y += 40
+
     $null = New-Label -Text 'Your reply (optional):' -Y $y
     $y += 22
     $reply = New-Object Windows.Forms.TextBox
@@ -128,6 +143,7 @@ try {
         $state.closing = $true
         $status.Text = $Text
         $btnSend.Enabled = $false; $btnDone.Enabled = $false; $btnLater.Enabled = $false
+        foreach ($qb in $quick) { $qb.Enabled = $false }
         if ($btnPrepare) { $btnPrepare.Enabled = $false }
         $t = New-Object Windows.Forms.Timer
         $t.Interval = 5000
@@ -138,20 +154,26 @@ try {
     $reply.Add_TextChanged({ $btnSend.Enabled = (-not $state.closing) -and ($reply.Text.Trim().Length -gt 0) }.GetNewClosure())
 
     $submit = {
-        param([bool]$Done)
+        param([bool]$Done, [string]$Text)
         if ($state.closing) { return }
         $form.Cursor = [Windows.Forms.Cursors]::WaitCursor
         $btnSend.Enabled = $false; $btnDone.Enabled = $false
-        try { $r = Send-MessageReply -Id $Id -Reply $reply.Text -Done $Done } catch { $r = 'error' }
+        foreach ($qb in $quick) { $qb.Enabled = $false }
+        try { $r = Send-MessageReply -Id $Id -Reply $Text -Done $Done } catch { $r = 'error' }
         $form.Cursor = [Windows.Forms.Cursors]::Default
         if ($r -eq 'ok') { $state.closing = $true; $form.Close(); return }
         if ($r -eq 'closed') { & $closeSoon 'Joe closed this message.'; return }
         $status.Text = 'Not sent - try again.'
         $btnDone.Enabled = $true
+        foreach ($qb in $quick) { $qb.Enabled = $true }
         $btnSend.Enabled = ($reply.Text.Trim().Length -gt 0)
     }.GetNewClosure()
-    $btnSend.Add_Click({ & $submit $false }.GetNewClosure())
-    $btnDone.Add_Click({ & $submit $true }.GetNewClosure())
+    $btnSend.Add_Click({ & $submit $false $reply.Text }.GetNewClosure())
+    $btnDone.Add_Click({ & $submit $true $reply.Text }.GetNewClosure())
+    foreach ($qb in $quick) {
+        $qText = $qb.Text
+        $qb.Add_Click({ & $submit $false $qText }.GetNewClosure())
+    }
 
     $btnLater.Add_Click({
         try { Save-MessageLater -Id $Id -Now ([datetime]::UtcNow) } catch { }

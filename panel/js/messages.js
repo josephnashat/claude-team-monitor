@@ -4,7 +4,7 @@ import { db } from './db.js';
 import { h } from './dom.js';
 import {
   MESSAGE_MAX, messageState, messageStateText, messageOpen, messageBlockReason, messageTextError,
-  switchMessageText, threadItems,
+  switchMessageText, threadItems, broadcastTargets, checkLate,
 } from './logic.js';
 import { mountPage, check, fmtDate, onStop } from './page.js';
 
@@ -118,11 +118,38 @@ function deviceCard(dev, d, reload) {
     d.notes.filter((n) => n.device_id === dev.id));
   const reason = messageBlockReason(dev);
   return h('section', { class: 'card msg-card' },
-    h('h2', null, dev.name, h('small', { class: 'muted' }, `reporter ${dev.reporter_version || '-'}`)),
+    h('h2', null, dev.name, h('small', { class: 'muted' }, `reporter ${dev.reporter_version || '-'}`),
+      checkLate(dev) ? h('span', { class: 'badge outdated' }, 'Background check stopped') : null),
     items.length === 0 ? h('p', { class: 'muted' }, `Nothing in the last ${THREAD_DAYS} days.`)
       : h('ul', { class: 'msg-thread' }, items.map((t) => threadRow(t, reload))),
     reason ? h('p', { class: 'error' }, reason)
       : sendBox({ send: sendMessage({ deviceId: dev.id }), onSent: reload }));
+}
+
+// One message to every PC that can receive it (one send_message per PC). A failure on one PC does
+// not stop the others; the result line lists who got it and who did not.
+function broadcastCard(devices) {
+  const { targets, skipped } = broadcastTargets(devices);
+  const result = h('p', { class: 'muted', role: 'status' });
+  const skippedLine = skipped.length === 0 ? null
+    : h('p', { class: 'muted' }, `Skipped: ${skipped.map((s) => `${s.name} (${s.reason.toLowerCase()})`).join(', ')}.`);
+  return h('section', { class: 'card msg-card' },
+    h('h2', null, 'Message all PCs', h('small', { class: 'muted' }, `${targets.length} PC${targets.length === 1 ? '' : 's'}`)),
+    skippedLine,
+    targets.length === 0 ? h('p', { class: 'error' }, 'No PC can receive messages yet.')
+      : sendBox({
+        send: async (kind, text) => {
+          const failed = [];
+          for (const dev of targets) {
+            const { error } = await db.rpc('send_message', { p_device: dev.id, p_kind: kind, p_text: text, p_account: null, p_session: null });
+            if (error) failed.push(`${dev.name} (${error.message})`);
+          }
+          if (failed.length === targets.length) throw new Error(`Not sent: ${failed.join(', ')}`);
+          result.textContent = failed.length === 0 ? `Sent to ${targets.length} PCs. Press Refresh to see them below.`
+            : `Sent to ${targets.length - failed.length} of ${targets.length}. Not sent: ${failed.join(', ')}.`;
+        },
+      }),
+    result);
 }
 
 export function renderMessages(main) {
@@ -130,7 +157,8 @@ export function renderMessages(main) {
     main.replaceChildren(
       h('h1', null, 'Messages', h('button', { type: 'button', class: 'link', onclick: reload }, 'Refresh')),
       h('p', { class: 'muted' }, `The last ${THREAD_DAYS} days. A developer sees your message in a small window on their PC. Messages never use any Claude usage.`),
-      ...(d.devices.length === 0 ? [h('p', { class: 'muted' }, 'No devices.')] : d.devices.map((dev) => deviceCard(dev, d, reload))));
+      ...(d.devices.length === 0 ? [h('p', { class: 'muted' }, 'No devices.')]
+        : [broadcastCard(d.devices), ...d.devices.map((dev) => deviceCard(dev, d, reload))]));
   });
 }
 
