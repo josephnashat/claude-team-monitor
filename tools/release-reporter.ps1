@@ -38,10 +38,14 @@ try {
     $dirty = & git status --porcelain
     if ($LASTEXITCODE -ne 0) { throw 'git status failed.' }
     if ($dirty) { throw 'The working tree has uncommitted changes: commit or stash them first.' }
-    & git tag $tag
+    # git writes progress to stderr; with 'Stop' (and output captured) PowerShell 5.1 would treat
+    # that as a failure, so only the exit codes decide here.
+    $ErrorActionPreference = 'Continue'
+    & git tag $tag 2>&1 | ForEach-Object { "$_" }
     if ($LASTEXITCODE -ne 0) { throw "git tag $tag failed (does the tag already exist?)." }
-    & git push origin $tag
+    & git push origin $tag 2>&1 | ForEach-Object { "$_" }
     if ($LASTEXITCODE -ne 0) { throw "git push origin $tag failed." }
+    $ErrorActionPreference = 'Stop'
 } finally {
     Pop-Location
 }
