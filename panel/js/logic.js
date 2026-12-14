@@ -368,3 +368,11 @@ export function ringDash(pct, r) {
   const p = Math.max(0, Math.min(100, Number(pct) || 0));
   return `${(c * p / 100).toFixed(1)} ${c.toFixed(1)}`;
 }
+
+// Messages page history: messages, replies and PC notes for the picked device ids, newest first.
+export function pickedHistory(messages, notifications, picked) {
+  const mine = (x) => picked.has(x.device_id);
+  return threadItems((messages || []).filter(mine), (notifications || []).filter(mine))
+    .map((t) => ({ ...t, deviceId: t.item.device_id }))
+    .reverse();
+}

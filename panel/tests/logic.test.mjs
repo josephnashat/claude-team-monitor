@@ -1,7 +1,7 @@
 process.env.TZ = 'UTC';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, needsUpdate, latestReporterVersion, FALLBACK_REPORTER_VERSION , parseRoute, limitTone, resetText, ringDash } from '../js/logic.js';
+import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, needsUpdate, latestReporterVersion, FALLBACK_REPORTER_VERSION , parseRoute, limitTone, resetText, ringDash, pickedHistory } from '../js/logic.js';
 
 const now = new Date('2026-12-08T12:00:00Z');
 const minAgo = (m) => new Date(now.getTime() - m * 60000).toISOString();
@@ -409,4 +409,16 @@ test('ringDash: arc length then full circumference, clamped to 0..100', () => {
   assert.equal(ringDash(140, 48), `${c} ${c}`);
   assert.equal(ringDash(-5, 48), `0.0 ${c}`);
   assert.equal(ringDash(null, 48), `0.0 ${c}`);
+});
+
+test('pickedHistory: only picked PCs, newest first, replies as their own items', () => {
+  const messages = [
+    { id: 1, device_id: 'a', created_at: '2026-12-14T10:00:00Z', replied_at: '2026-12-14T10:05:00Z' },
+    { id: 2, device_id: 'b', created_at: '2026-12-14T11:00:00Z' },
+  ];
+  const notes = [{ id: 9, device_id: 'a', created_at: '2026-12-14T09:00:00Z' }];
+  const out = pickedHistory(messages, notes, new Set(['a']));
+  assert.deepEqual(out.map((x) => [x.who, x.item.id, x.deviceId]), [['pc', 1, 'a'], ['joe', 1, 'a'], ['pc', 9, 'a']]);
+  assert.equal(pickedHistory(messages, notes, new Set()).length, 0);
+  assert.equal(pickedHistory(messages, notes, new Set(['a', 'b']))[0].item.id, 2);
 });

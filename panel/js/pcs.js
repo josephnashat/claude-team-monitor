@@ -24,7 +24,7 @@ function row(p, latest, now, reload) {
     h('td', { 'data-label': 'Status' },
       problems.length ? problems : badge('msg-done', 'OK'),
       recent.length ? h('ul', { class: 'pc-problems' }, recent) : null),
-    h('td', null, h('button', { type: 'button', onclick: () => openMessageDialog({ deviceId: p.id, deviceName: p.name }, reload) }, 'Message')));
+    h('td', null, h('button', { type: 'button', onclick: () => { location.hash = `#messages?pc=${p.id}`; } }, 'Message')));
 }
 
 export function renderPcs(main) {
