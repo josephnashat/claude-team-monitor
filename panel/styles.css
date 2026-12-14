@@ -142,7 +142,8 @@ button.dismiss { background: none; border: 0; color: inherit; padding: 0 .4rem; 
 .limits { display: grid; grid-template-columns: auto 1fr; gap: .15rem .7rem; margin: .2rem 0 0; font-size: .9rem; font-variant-numeric: tabular-nums; }
 .limits dt { color: var(--muted); }
 .limits dd { margin: 0; color: var(--muted); }
-.limits dd strong { font-size: 1rem; margin-right: .3rem; }
+.limits dd strong { font-size: 1rem; margin-right: .4rem; }
+.limits .reset span { white-space: nowrap; }
 .fc { font-weight: 700; font-size: .9rem; margin: 0; }
 .acc-foot { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; border-top: 1px solid var(--line); padding-top: .6rem; font-size: .9rem; }
 .acc-foot .grow { flex: 1; }
