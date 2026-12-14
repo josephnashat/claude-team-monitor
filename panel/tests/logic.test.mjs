@@ -1,7 +1,7 @@
 process.env.TZ = 'UTC';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, needsUpdate, latestReporterVersion, FALLBACK_REPORTER_VERSION } from '../js/logic.js';
+import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, needsUpdate, latestReporterVersion, FALLBACK_REPORTER_VERSION , parseRoute } from '../js/logic.js';
 
 const now = new Date('2026-12-08T12:00:00Z');
 const minAgo = (m) => new Date(now.getTime() - m * 60000).toISOString();
@@ -372,4 +372,13 @@ test('usageDaily: sums hours per day by kind, sorted by day', () => {
 test('unusedAccounts: labels with no hours', () => {
   assert.deepEqual(unusedAccounts([{ label: 'A', hours: 0 }, { label: 'B', hours: 1.2 }, { label: 'C', hours: null }]), ['A', 'C']);
   assert.deepEqual(unusedAccounts(undefined), []);
+});
+
+test('parseRoute splits page, sub page and query', () => {
+  assert.deepEqual((({ page, sub, name }) => ({ page, sub, name }))(parseRoute('#setup/fix')), { page: 'setup', sub: 'fix', name: 'setup/fix' });
+  const r = parseRoute('#messages?pc=abc');
+  assert.equal(r.page, 'messages');
+  assert.equal(r.params.get('pc'), 'abc');
+  assert.equal(parseRoute('').page, 'overview');
+  assert.equal(parseRoute('#account-1234').name, 'account-1234');
 });

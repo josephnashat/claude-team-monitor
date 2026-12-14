@@ -326,3 +326,11 @@ export function usageDaily(daily) {
 
 // Accounts nobody used in the period (for "Not used" on the Usage page).
 export const unusedAccounts = (accounts) => (accounts || []).filter((a) => !(Number(a.hours) > 0)).map((a) => a.label);
+
+// "#setup/fix" -> page "setup", sub "fix"; "#messages?pc=<id>" -> page "messages", query pc.
+export function parseRoute(hash) {
+  const raw = (hash || '').replace(/^#/, '') || 'overview';
+  const [path, query = ''] = raw.split('?');
+  const [page, ...rest] = path.split('/');
+  return { name: path, page, sub: rest.join('/'), params: new URLSearchParams(query) };
+}

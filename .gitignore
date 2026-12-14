@@ -8,3 +8,4 @@ supabase/.branches/
 # local DB / editor noise
 *.log
 testResults.xml
+tools/preview/index.html

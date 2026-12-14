@@ -2,31 +2,54 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <title>Claude Team Monitor</title>
-  <link rel="icon" href="data:,">
+  <meta name="theme-color" content="#1A1838">
+  <title>Team monitor</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Ccircle cx='14' cy='14' r='11' fill='none' stroke='%237C64FF' stroke-width='5'/%3E%3Ccircle cx='14' cy='14' r='11' fill='none' stroke='%232BD9A4' stroke-width='5' stroke-dasharray='40 70' transform='rotate(-90 14 14)'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700;12..96,800&family=Atkinson+Hyperlegible:wght@400;700&family=JetBrains+Mono:wght@500&display=swap">
   <link rel="stylesheet" href="styles.css">
   <!-- Optional git-ignored file for local testing: sets window.__MONITOR_CONFIG__ -->
   <script src="js/config.local.js"></script>
 </head>
 <body>
   <header id="top" hidden>
-    <strong class="brand">Claude Team Monitor</strong>
-    <nav id="nav">
-      <a href="#overview" data-route="overview">Overview</a>
-      <a href="#demand" data-route="demand">Demand</a><a href="#usage" data-route="usage">Usage</a><a href="#pcs" data-route="pcs">PCs</a>
-      <a href="#messages" data-route="messages">Messages</a>
-      <a href="#setup" data-route="setup">Setup</a>
-      <a href="#help" data-route="help">Help</a>
-    </nav>
-    <span class="spacer"></span>
-    <span id="who" class="muted"></span>
-    <button id="signout" type="button" class="link">Sign out</button>
+    <div class="topbar">
+      <a class="brand" href="#overview">
+        <svg width="26" height="26" viewBox="0 0 28 28" aria-hidden="true"><circle cx="14" cy="14" r="11" fill="none" stroke="#7C64FF" stroke-width="4"/><circle cx="14" cy="14" r="11" fill="none" stroke="#2BD9A4" stroke-width="4" stroke-dasharray="40 70" stroke-linecap="round" transform="rotate(-90 14 14)"/></svg>
+        Team monitor
+      </a>
+      <nav id="nav" aria-label="Pages">
+        <a href="#overview" data-route="overview">Overview</a>
+        <a href="#usage" data-route="usage">Usage</a>
+        <a href="#demand" data-route="demand">Demand</a>
+        <a href="#pcs" data-route="pcs">PCs</a>
+        <a href="#messages" data-route="messages">Messages</a>
+        <a href="#setup" data-route="setup">Setup</a>
+        <a href="#help" data-route="help">Help</a>
+      </nav>
+      <span class="spacer"></span>
+      <span id="who"></span>
+      <button id="signout" type="button" class="link">Sign out</button>
+    </div>
   </header>
+  <nav id="tabbar" aria-label="Pages" hidden>
+    <a href="#overview" data-route="overview"><span class="pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9M12 7a5 5 0 1 0 5 5"/></svg></span>Overview</a>
+    <a href="#usage" data-route="usage"><span class="pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M5 20V11M12 20V5M19 20v-6"/></svg></span>Usage</a>
+    <a href="#pcs" data-route="pcs"><span class="pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M3 5h18v11H3zM8 20h8M12 16v4"/></svg></span>PCs</a>
+    <a href="#messages" data-route="messages"><span class="pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M4 5h16v11H9l-5 4V5z"/></svg></span>Messages</a>
+    <details id="more">
+      <summary><span class="pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" aria-hidden="true"><path d="M5 12h.5M12 12h.5M19 12h.5"/></svg></span>More</summary>
+      <div class="sheet">
+        <a href="#demand" data-route="demand">Demand</a>
+        <a href="#setup" data-route="setup">Setup</a>
+        <a href="#help" data-route="help">Help</a>
+        <button id="signout2" type="button">Sign out</button>
+      </div>
+    </details>
+  </nav>
   <div id="auth"></div>
   <main id="main" hidden></main>
   <script type="module" src="js/app.js"></script>
