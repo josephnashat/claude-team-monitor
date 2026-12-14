@@ -10,7 +10,7 @@ const code = (text) => h('code', null, text);
 
 function installHelp() {
   return card('Install on a new PC',
-    h('p', null, 'Go to Setup, then "Install the reporter". Create a device there, copy its install command (it is shown only once), and run it in PowerShell on that PC, inside the unzipped reporter folder.'),
+    h('p', null, 'Go to Setup, then "Add a PC". It walks you through 3 steps: name the PC, run the install command on it (shown only once), and wait. Step 3 turns green by itself when the PC reports in.'),
     h('p', { class: 'muted' }, 'It should end with "Test call result: ok". Then restart Claude Code.'));
 }
 
@@ -19,27 +19,27 @@ function updateHelp() {
     h('p', null, 'Download the latest ZIP, unzip it, and open PowerShell in its reporter folder. Then run:'),
     commandBox('Update command', UPDATE_COMMAND),
     h('p', null, 'It reuses the saved settings, so you do not need a new device. If the PC was installed with -ConfigDir, add -ConfigDir "<folder>". Then restart Claude Code.'),
-    h('p', { class: 'muted' }, 'Reporter 1.3.0 or newer is needed for messages. PCs on an older reporter show the badge "Update the reporter" on the Overview and in Setup.'));
+    h('p', { class: 'muted' }, 'Reporter 1.3.0 or newer is needed for messages. The PCs page shows each PC\'s version. A PC that does not update: Setup, then "Fix a PC".'));
 }
 
 function messagesHelp() {
   return card('Messages to developers',
-    h('p', null, 'Open ', h('strong', null, 'Messages'), ' to write to the developer on a PC. They see your message in a small window on that PC. You can write a Task or a Note (up to 1000 characters). Replies show here.'),
+    h('p', null, 'Open ', h('strong', null, 'Messages'), '. Tap the PCs to send to (one, several or All), write, and press Send. The developer sees it in a small window on their PC. You can write a Task or a Note (up to 1000 characters).'),
     h('ul', null,
       h('li', null, 'Press ', h('strong', null, 'Cancel'), ' on a message to take it back while it is still open.'),
-      h('li', null, h('strong', null, 'Message all PCs'), ' at the top sends the same message to every PC that can receive it. PCs on an old reporter are skipped and listed.'),
+      h('li', null, 'Under the box you see the conversation with the PCs you picked: your messages on the right, replies and notes on the left, newest first.'),
       h('li', null, 'Badges: Sent, Seen, Replied, Done, Cancelled, Expired. A message nobody answers expires after 3 days. Text is removed after 7 days.'),
       h('li', null, 'The PC needs reporter 1.3.0 or newer. Otherwise the page says "Update the reporter on this PC first".'),
       h('li', null, 'A red "Background check stopped" badge means the PC has not checked for messages for 30 minutes. From reporter 1.3.2 the PC restarts it by itself the next time Claude Code is used, and Telegram warns you if it stays stopped while the PC is in use.'),
       h('li', null, 'Messages never start Claude and use no Claude usage.'),
       h('li', null, h('strong', null, 'Never send passwords or sign-in codes in a message. Send codes by phone.'), ' The window also tells the developer never to type one.'),
-      h('li', null, h('code', null, '/notify-joe'), ' messages from developers also show on the Messages page, under that PC.')),
+      h('li', null, h('code', null, '/notify-joe'), ' messages from developers show there too, as notes.')),
     h('p', null, h('strong', null, 'What the developer sees: '), 'a window called "Message from Joe" with your text, quick replies (On it, Need help, Can’t now), a box to reply, and the buttons Send reply, Done and Later. Later hides it for 30 minutes. Replies come to you here and on Telegram.'));
 }
 
 function sessionTableHelp() {
   return card('The session table',
-    h('p', null, 'On the Overview, each account row shows ', h('strong', null, 'N sessions ▾'), '. Press it to see that account\'s sessions with a tick box each. The account page has the same table.'),
+    h('p', null, 'On the Overview, each account card shows ', h('strong', null, 'N sessions ▾'), '. Press it to see that account\'s sessions with a tick box each. The account page has the same table.'),
     h('ul', null,
       h('li', null, h('strong', null, 'Message'), ' on a row writes to that session\'s PC about that session.'),
       h('li', null, h('strong', null, 'Ask developer to switch (n)'), ' asks the developer to move the ticked sessions to another account. Pick the account and check the text. Nothing switches automatically.'),
@@ -53,7 +53,7 @@ function publishHelp() {
     h('ol', null,
       h('li', null, 'On the PC with the code, Claude runs ', code('tools/release-reporter.ps1 -Version x.y.z'), '. It checks the version, tags and pushes it, then publishes the version and SHA-256 by itself.'),
       h('li', null, 'Setup, Reporter updates shows the latest published version and SHA-256. To publish by hand, open "Publish a version by hand" there.'),
-      h('li', null, 'Within about a minute the PCs update. Telegram says ⬆️ updated or ⚠️ failed. Setup, PC commands has commands to check a PC that does not update.')),
+      h('li', null, 'Within about a minute the PCs update. Telegram says ⬆️ updated or ⚠️ failed. Setup, Fix a PC has steps for a PC that does not update.')),
     h('p', { class: 'muted' }, 'Every PC needs one manual update to 1.2.0 first (the update command above). After that, updates arrive by themselves.'));
 }
 
@@ -96,8 +96,18 @@ function removeHelp() {
     h('p', null, 'The last part clears the setting again, so Claude Code in that window uses the normal login afterwards. Then delete the folder ', code('%USERPROFILE%\\.claude-accounts\\<label>'), '.'));
 }
 
+function cardsHelp() {
+  return card('Reading the account cards',
+    h('p', null, 'The Overview has one card per account. The ', h('strong', null, 'outer ring'), ' is the weekly limit and the ', h('strong', null, 'inner ring'), ' is the current session (5-hour) limit.'),
+    h('ul', null,
+      h('li', null, 'Green is under 60%, amber from 60%, red from 85%.'),
+      h('li', null, 'Each line says when that limit resets: the day and time, and how long from now.'),
+      h('li', null, 'A red border means the account will hit its weekly limit within 12 hours at the current pace.'),
+      h('li', null, '"Reset since last report" means the reset time has passed; the next report from that PC shows the new numbers.')));
+}
+
 export function renderHelp(main) {
   stopPage();
   main.replaceChildren(h('h1', null, 'Help'),
-    installHelp(), updateHelp(), messagesHelp(), sessionTableHelp(), publishHelp(), notifyHelp(), telegramHelp(), reportsHelp(), warningsHelp(), removeHelp());
+    cardsHelp(), installHelp(), updateHelp(), messagesHelp(), sessionTableHelp(), publishHelp(), notifyHelp(), telegramHelp(), reportsHelp(), warningsHelp(), removeHelp());
 }

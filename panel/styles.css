@@ -87,7 +87,7 @@ main { padding: 1.5rem; max-width: 1400px; margin: 0 auto; }
 }
 
 /* Sign in */
-.auth-card { max-width: 400px; margin: 10vh auto; padding: 1.75rem; border-radius: var(--r-lg); background: var(--surface); box-shadow: 0 8px 0 var(--line); }
+.auth-card { max-width: 400px; margin: 10vh max(1rem, calc((100% - 400px) / 2)); padding: 1.75rem; border-radius: var(--r-lg); background: var(--surface); box-shadow: 0 8px 0 var(--line); }
 .auth-card label { display: block; margin-bottom: .9rem; }
 .auth-card input { width: 100%; }
 .auth-card form { margin: 1rem 0; }
@@ -216,10 +216,12 @@ tr.blocked td.pick label { cursor: not-allowed; }
 .stack .seg { display: block; min-height: 2px; border-radius: 3px; }
 .col .day { text-align: center; white-space: nowrap; font-size: .7rem; overflow: visible; min-height: 1.1em; margin-top: .25rem; }
 .hbars, .bars { display: grid; gap: .5rem; }
-.hbar { display: grid; grid-template-columns: minmax(5rem, 10rem) 1fr auto; gap: .6rem; align-items: center; }
+.hbar { display: grid; grid-template-columns: minmax(5rem, 10rem) 1fr minmax(7rem, auto); gap: .6rem; align-items: center; }
+.hbars { grid-template-columns: minmax(5rem, 10rem) 1fr auto; column-gap: .6rem; }
+.hbars > .hbar { grid-column: 1 / -1; grid-template-columns: subgrid; }
 .hbar .track { height: 14px; background: var(--track); border-radius: 999px; overflow: hidden; }
 .hbar .seg { display: block; height: 100%; border-radius: 999px; }
-.barrow { display: grid; grid-template-columns: minmax(6rem, 12rem) 1fr 2.5rem; gap: .6rem; align-items: center; }
+.barrow { display: grid; grid-template-columns: minmax(6rem, 12rem) 1fr 3.5rem; gap: .6rem; align-items: center; }
 .barrow .n { text-align: right; font-variant-numeric: tabular-nums; }
 .barrow .name { overflow-wrap: anywhere; }
 .bar { height: 14px; background: var(--track); border-radius: 999px; overflow: hidden; margin: 0; }
@@ -227,12 +229,15 @@ tr.blocked td.pick label { cursor: not-allowed; }
 .bar.warm span { background: var(--warn); }
 .bar.hot span { background: var(--bad); }
 .toggle { display: inline-flex; gap: 4px; background: var(--surface); padding: 4px; border-radius: 999px; }
-.toggle button { background: none; border: 0; border-radius: 999px; color: var(--muted); padding: .35rem .9rem; min-height: 36px; }
+h1 .toggle { vertical-align: middle; margin-left: .6rem; }
+.toggle button { background: none; border: 0; border-radius: 999px; color: var(--muted); padding: .35rem .9rem; min-height: 36px; font: 700 .85rem/1 var(--text); letter-spacing: 0; }
 .toggle button[aria-pressed=true] { background: var(--ink); color: #fff; }
 @media (max-width: 800px) {
   .charts { grid-template-columns: 1fr; }
   .stat-value { font-size: 1.45rem; }
-  .barrow { grid-template-columns: 1fr 2.5rem; }
+  .barrow { grid-template-columns: 1fr 3.5rem; }
+  .hbars { grid-template-columns: 1fr auto; }
+  .hbars > .hbar .track { grid-column: 1 / -1; grid-row: 2; }
   .barrow .bar { grid-column: 1 / -1; grid-row: 2; }
 }
 

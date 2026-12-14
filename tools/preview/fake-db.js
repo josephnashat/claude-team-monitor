@@ -73,8 +73,8 @@ const RPC = {
     daily: days(n, (day, i) => [{ day, kind: 'main', hours: 6 + (i % 4) * 2 }, { day, kind: 'backup', hours: i % 3 }]).flat(),
   }),
   demand_summary: () => [7, 30].flatMap((d) => [
-    ...PCS.slice(0, 5).map((key, i) => ({ days: d, kind: 'device', key, n: (5 - i) * (d / 7) })),
-    ...ACC.slice(0, 3).map(([key], i) => ({ days: d, kind: 'account', key, n: (3 - i) * 2 * (d / 7) })),
+    ...PCS.slice(0, 5).map((key, i) => ({ days: d, kind: 'device', key, n: Math.round((5 - i) * (d / 7)) })),
+    ...ACC.slice(0, 3).map(([key], i) => ({ days: d, kind: 'account', key, n: Math.round((3 - i) * 2 * (d / 7)) })),
     ...[0, 1, 2, 3].map((w) => ({ days: d, kind: 'week', key: new Date(NOW - w * 7 * 86400000).toISOString().slice(0, 10), n: 4 + w })),
   ]),
   db_usage: () => ({ db_bytes: 31000000, limit_bytes: 500000000 }),

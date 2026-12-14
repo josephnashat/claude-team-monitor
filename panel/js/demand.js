@@ -55,7 +55,7 @@ export function renderDemand(main) {
               h('td', { 'data-label': 'Week starting' }, k), h('td', { 'data-label': 'Events' }, n)))))));
     };
     const toggle = h('div', { class: 'toggle', role: 'group', 'aria-label': 'Period' }, [30, 90].map((n) => {
-      const b = h('button', { type: 'button', 'aria-pressed': n === days, onclick: () => {
+      const b = h('button', { type: 'button', 'aria-pressed': String(n === days), onclick: () => {
         days = n;
         toggle.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
         drawBody();
