@@ -326,3 +326,53 @@ export function usageDaily(daily) {
 
 // Accounts nobody used in the period (for "Not used" on the Usage page).
 export const unusedAccounts = (accounts) => (accounts || []).filter((a) => !(Number(a.hours) > 0)).map((a) => a.label);
+
+// "#setup/fix" -> page "setup", sub "fix"; "#messages?pc=<id>" -> page "messages", query pc.
+export function parseRoute(hash) {
+  const raw = (hash || '').replace(/^#/, '') || 'overview';
+  const [path, query = ''] = raw.split('?');
+  const [page, ...rest] = path.split('/');
+  return { name: path, page, sub: rest.join('/'), params: new URLSearchParams(query) };
+}
+
+// Colour step for a limit percentage: green under 60, amber from 60, red from 85.
+export function limitTone(pct) {
+  if (pct == null || Number.isNaN(Number(pct))) return 'none';
+  return pct >= 85 ? 'bad' : pct >= 60 ? 'warn' : 'ok';
+}
+
+const pad2 = (n) => String(n).padStart(2, '0');
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+// "16:10, in 1 h 38 min" today; "Wed 18:40, in 2 days" on another day (local time).
+export function resetText(resetsAt, now) {
+  if (resetsAt == null) return 'no data yet';
+  const at = new Date(resetsAt);
+  const nowD = new Date(now);
+  const left = at - nowD;
+  if (!(left > 0)) return 'reset since last report';
+  const clock = `${pad2(at.getHours())}:${pad2(at.getMinutes())}`;
+  const sameDay = at.toDateString() === nowD.toDateString();
+  const when = sameDay ? clock : `${WEEKDAYS[at.getDay()]} ${clock}`;
+  const mins = Math.round(left / 60000);
+  let rel;
+  if (mins < 60) rel = `${mins} min`;
+  else if (mins < 24 * 60) rel = `${Math.floor(mins / 60)} h ${mins % 60} min`;
+  else { const d = Math.floor(mins / (24 * 60)); rel = `${d} day${d === 1 ? '' : 's'}`; }
+  return `${when}, in ${rel}`;
+}
+
+// SVG stroke-dasharray for a ring of radius r filled to pct (clamped 0..100).
+export function ringDash(pct, r) {
+  const c = 2 * Math.PI * r;
+  const p = Math.max(0, Math.min(100, Number(pct) || 0));
+  return `${(c * p / 100).toFixed(1)} ${c.toFixed(1)}`;
+}
+
+// Messages page history: messages, replies and PC notes for the picked device ids, newest first.
+export function pickedHistory(messages, notifications, picked) {
+  const mine = (x) => picked.has(x.device_id);
+  return threadItems((messages || []).filter(mine), (notifications || []).filter(mine))
+    .map((t) => ({ ...t, deviceId: t.item.device_id }))
+    .reverse();
+}

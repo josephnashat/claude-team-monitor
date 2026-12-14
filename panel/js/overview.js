@@ -1,6 +1,6 @@
 import { db } from './db.js';
 import { h } from './dom.js';
-import { liveState, limitView, forecast, ago, semverLt, visibleWarnings, optionalResult, messageBlockReason, needsUpdate, latestReporterVersion } from './logic.js';
+import { liveState, forecast, ago, semverLt, visibleWarnings, optionalResult, messageBlockReason, needsUpdate, latestReporterVersion, limitTone, resetText, ringDash } from './logic.js';
 import { renderInsights } from './insights.js';
 import { renderNotifications } from './notifications.js';
 import { dismissControl } from './dismiss.js';
@@ -79,20 +79,6 @@ function byKey(rows, key) {
     m.get(r[key]).push(r);
   }
   return m;
-}
-
-function bar(pct, resetsAt, reportedAt, now) {
-  const v = limitView(pct, resetsAt, reportedAt, now);
-  const fill = h('span');
-  if (v.pct != null) fill.style.width = `${Math.max(0, Math.min(100, v.pct))}%`;
-  const cls = v.pct == null ? 'bar none' : v.pct >= 90 ? 'bar hot' : v.pct >= 70 ? 'bar warm' : 'bar';
-  return h('div', { class: 'limit' }, h('div', { class: cls }, fill), h('small', null, v.label));
-}
-
-function forecastText(f) {
-  if (f.kind === 'eta') return f.hours <= 0 ? 'full now' : `full in ~${f.hours} h`;
-  if (f.kind === 'safe') return 'safe until reset';
-  return '-';
 }
 
 function enrich(d) {
@@ -186,25 +172,80 @@ export function sessionTable(accountId, rows, ctx) {
   return h('div', { class: 'sess-table' }, table, h('div', { class: 'actions' }, switchBtn));
 }
 
-const COLS = ['Account', 'State', 'Device / user', 'Project', 'Session', 'Weekly', '5-hour', 'Forecast', 'Now', 'Last seen'];
-
-function sessionsRow(r, id, ctx) {
-  return h('tr', { class: 'subrow', id, hidden: !expanded.has(r.a.id) },
-    h('td', { colspan: COLS.length }, sessionTable(r.a.id, r.live, ctx)));
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function svg(tag, attrs, ...kids) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) if (v != null) el.setAttribute(k, String(v));
+  for (const kid of kids) if (kid != null) el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  return el;
 }
 
-function row(r, d, ctx) {
+// Two rings: outer = weekly limit, inner = current session (5-hour) limit. Centre: weekly %.
+export function limitRings(weekly, session, label) {
+  const ring = (r, w, pct) => [
+    svg('circle', { cx: 56, cy: 56, r, fill: 'none', class: 'track', 'stroke-width': w }),
+    svg('circle', { cx: 56, cy: 56, r, fill: 'none', class: `tone-${limitTone(pct)}`, 'stroke-width': w,
+      'stroke-linecap': 'round', 'stroke-dasharray': ringDash(pct, r), transform: 'rotate(-90 56 56)' }),
+  ];
+  const aria = `${label}: weekly ${weekly == null ? 'unknown' : `${weekly}%`}, current session ${session == null ? 'unknown' : `${session}%`}`;
+  return svg('svg', { class: 'ring', viewBox: '0 0 112 112', role: 'img', 'aria-label': aria },
+    ...ring(48, 12, weekly), ...ring(32, 8, session),
+    svg('text', { x: 56, y: 63, 'text-anchor': 'middle' }, weekly == null ? '–' : `${Math.round(weekly)}%`));
+}
+
+// Percent shown on the card, or null once the window has reset since the last report.
+export const livePct = (pct, resetsAt, now) => (pct == null || (resetsAt && new Date(resetsAt) < now) ? null : Number(pct));
+
+// "resets Wed 15:38" and "in 2 days" as two pieces that each stay on one line.
+function resetLine(resetsAt, pct, now) {
+  if (!resetsAt && pct == null) return h('span', { class: 'reset' }, 'no data yet');
+  const t = resetText(resetsAt, now);
+  const i = t.indexOf(', in ');
+  return i < 0 ? h('span', { class: 'reset' }, t)
+    : h('span', { class: 'reset' }, h('span', null, `resets ${t.slice(0, i)}`), ' ', h('span', null, t.slice(i + 2)));
+}
+
+export function limitRows(st, now) {
+  const row = (name, pct, resetsAt) => {
+    const p = livePct(pct, resetsAt, now);
+    return [h('dt', null, name), h('dd', null,
+      h('strong', { class: `txt-${limitTone(p)}` }, p == null ? '–' : `${Math.round(p)}%`),
+      resetLine(resetsAt, pct, now))];
+  };
+  return h('dl', { class: 'limits' },
+    ...row('Weekly', st.seven_day_pct, st.seven_day_resets_at),
+    ...row('Session', st.five_hour_pct, st.five_hour_resets_at));
+}
+
+function forecastLine(fc) {
+  if (fc.kind === 'eta') {
+    return fc.hours <= 0 ? h('p', { class: 'fc txt-bad' }, 'Weekly limit reached')
+      : h('p', { class: `fc ${fc.hours < ETA_ALERT_HOURS ? 'txt-bad' : 'txt-warn'}` }, `Hits the weekly limit in ~${fc.hours} h`);
+  }
+  if (fc.kind === 'safe') return h('p', { class: 'fc txt-ok' }, 'Fine until the weekly reset');
+  return null;
+}
+
+function whoText(r, now) {
+  const { a, top: s } = r;
+  const pc = r.dev?.name || s?.computer;
+  const project = s?.project || a.current_project;
+  if (a.state === 'free') return `Free ${a.state_since ? `since ${ago(a.state_since, now)}` : ''}`.trim();
+  if (a.state === 'possibly_free') return `Last used${pc ? ` by ${pc}` : ''} ${(r.lastSeen || a.state_since) ? ago(r.lastSeen || a.state_since, now) : '(time unknown)'}`;
+  return [pc, project].filter(Boolean).join(', ') || 'Nobody yet';
+}
+
+function accountCard(r, d, ctx) {
   const now = d.now;
-  const { a, st, top: s } = r;
-  const subId = `sessions-${a.id}`;
-  let sub = null;
-  let more = null;
+  const { a, st } = r;
+  const risk = r.fc.kind === 'eta' && r.fc.hours < ETA_ALERT_HOURS;
   const n = r.live.length;
+  const subId = `sessions-${a.id}`;
+  let foot = null;
   if (n > 0) {
-    sub = sessionsRow(r, subId, ctx);
-    more = h('button', {
-      type: 'button', class: 'link more', 'aria-controls': subId,
-      'aria-expanded': expanded.has(a.id) ? 'true' : 'false',
+    const sub = h('div', { id: subId, hidden: !expanded.has(a.id) }, sessionTable(a.id, r.live, ctx));
+    const more = h('button', {
+      type: 'button', class: 'link more', 'aria-controls': subId, 'aria-expanded': expanded.has(a.id) ? 'true' : 'false',
       onclick: () => {
         const open = !expanded.has(a.id);
         if (open) expanded.add(a.id); else expanded.delete(a.id);
@@ -212,47 +253,34 @@ function row(r, d, ctx) {
         sub.hidden = !open;
       },
     }, `${n} session${n > 1 ? 's' : ''} `, h('span', { class: 'caret', 'aria-hidden': 'true' }, '▾'));
+    foot = [h('div', { class: 'acc-foot' },
+      h('span', { class: 'grow muted' }, r.top?.title || ''), more), sub];
   }
-  const device = [r.dev?.name || s?.computer, s?.win_user].filter(Boolean).join(' · ');
-  const cells = [
-    h('td', { 'data-label': COLS[0] },
-      h('a', { href: `#account-${encodeURIComponent(a.id)}`, class: 'label' }, a.label),
-      a.owner ? h('small', null, a.owner) : null),
-    h('td', { 'data-label': COLS[1] }, h('span', { class: `badge ${r.state}` }, r.state)),
-    h('td', { 'data-label': COLS[2] }, device || '-', ' ', outdatedBadge(r.dev, d.latestReporter)),
-    h('td', { 'data-label': COLS[3] }, s?.project || a.current_project || '-'),
-    h('td', { 'data-label': COLS[4], class: 'title' }, s?.title || '-',
-      more ? h('small', null, more) : null),
-    h('td', { 'data-label': COLS[5] }, bar(st.seven_day_pct, st.seven_day_resets_at, st.reported_at, now)),
-    h('td', { 'data-label': COLS[6] }, bar(st.five_hour_pct, st.five_hour_resets_at, st.reported_at, now)),
-    h('td', { 'data-label': COLS[7] }, forecastText(r.fc)),
-    h('td', { 'data-label': COLS[8] }, ACCOUNT_STATE[a.state] || a.state,
-      h('small', null, ago(a.state_since, now))),
-    h('td', { 'data-label': COLS[9] }, r.lastSeen ? ago(r.lastSeen, now) : 'never'),
-  ];
-  return sub ? [h('tr', null, ...cells), sub] : h('tr', null, ...cells);
+  return h('article', { class: `acc${risk ? ' risk' : ''}` },
+    h('div', { class: 'acc-top' },
+      limitRings(livePct(st.seven_day_pct, st.seven_day_resets_at, now), livePct(st.five_hour_pct, st.five_hour_resets_at, now), a.label),
+      h('div', { class: 'acc-body' },
+        h('div', { class: 'acc-name' },
+          h('a', { href: `#account-${encodeURIComponent(a.id)}` }, a.label),
+          h('span', { class: `badge ${a.state}` }, ACCOUNT_STATE[a.state] || a.state),
+          outdatedBadge(r.dev, d.latestReporter)),
+        h('div', { class: 'acc-who' }, whoText(r, now)),
+        limitRows(st, now),
+        forecastLine(r.fc))),
+    foot);
 }
 
-function table(title, rows, d, ctx) {
-  return h('section', null,
+function accountGroup(title, rows, d, ctx) {
+  return h('section', { class: 'acc-group', 'aria-label': title },
     h('h2', null, title, h('span', { class: 'count' }, rows.length)),
-    rows.length === 0 ? h('p', { class: 'muted' }, 'No accounts.') :
-      h('table', null,
-        h('thead', null, h('tr', null, COLS.map((c) => h('th', { scope: 'col' }, c)))),
-        h('tbody', null, rows.flatMap((r) => row(r, d, ctx)))));
+    rows.length === 0 ? h('p', { class: 'empty' }, 'No accounts.')
+      : h('div', { class: 'grid-cards' }, rows.map((r) => accountCard(r, d, ctx))));
 }
 
-function nextBackupCard(d, rows) {
-  const risky = rows.filter((r) => r.a.kind === 'main' && r.fc.kind === 'eta' && r.fc.hours < ETA_ALERT_HOURS);
-  return h('section', { class: 'card' },
-    h('h2', null, 'Next backup'),
-    d.next
-      ? h('p', { class: 'next' }, h('strong', null, d.next.label), h('span', { class: 'muted' }, ` ${d.next.reason}`))
-      : h('p', { class: 'muted' }, 'No free backup account available.'),
-    risky.length
-      ? h('ul', { class: 'risk' }, risky.map((r) =>
-        h('li', null, h('strong', null, r.a.label), ` on track to hit its weekly limit in ~${r.fc.hours} h`)))
-      : h('p', { class: 'muted' }, `No main account forecast to hit its limit within ${ETA_ALERT_HOURS} h.`));
+function nextBackupPill(d) {
+  return d.next
+    ? h('span', { class: 'pill-note', title: d.next.reason }, `Next free backup: ${d.next.label}`)
+    : h('span', { class: 'pill-note', style: 'background: var(--warn-soft); color: var(--warn-text)' }, 'No free backup right now');
 }
 
 function warnings(d, onDismiss) {
@@ -294,13 +322,16 @@ function draw(main, d, onDismiss) {
     refresh: onDismiss, latestReporter: d.latestReporter,
   });
   main.replaceChildren(...[
-    h('h1', null, 'Overview', h('small', { class: 'muted stamp' }, `updated ${d.now.toLocaleTimeString('en-GB')}`)),
+    h('div', { class: 'page-head' },
+      h('h1', null, 'Accounts'),
+      h('span', { class: 'stamp muted grow' }, `Live, updated ${d.now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`),
+      nextBackupPill(d)),
+    h('p', { class: 'lede' }, 'Outer ring: weekly limit. Inner ring: current session (5-hour) limit.'),
     warnings(d, onDismiss),
+    accountGroup('Main', rows.filter((r) => r.a.kind === 'main'), d, ctx),
+    accountGroup('Backups', rows.filter((r) => r.a.kind === 'backup'), d, ctx),
     renderNotifications(d.notifications, d.devices, d.accounts, d.now, onDismiss),
     renderInsights(d.insights, rows, d.now),
-    nextBackupCard(d, rows),
-    table('Main', rows.filter((r) => r.a.kind === 'main'), d, ctx),
-    table('Backups', rows.filter((r) => r.a.kind === 'backup'), d, ctx),
   ].filter(Boolean));
 }
 

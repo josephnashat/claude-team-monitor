@@ -2,7 +2,7 @@ import { db } from './db.js';
 import { h } from './dom.js';
 import { liveState, ago, toCsv, groupTotals, optionalResult, latestReporterVersion } from './logic.js';
 import { mountPage, check, fmtDate, fmtDuration } from './page.js';
-import { sessionContext, sessionTable } from './overview.js';
+import { sessionContext, sessionTable, limitRings, limitRows, livePct } from './overview.js';
 
 const SESSION_LIMIT = 500;
 const HISTORY_LIMIT = 100;
@@ -21,7 +21,7 @@ export function renderAccount(main, routeName) {
   const load = async () => {
     const since = new Date(Date.now() - state.days * 86400000).toISOString();
     const liveSince = new Date(Date.now() - LIVE_WINDOW_MS).toISOString();
-    const [acct, sessions, history, events, devices, settings, live, release] = await Promise.all([
+    const [acct, sessions, history, events, devices, settings, live, release, status] = await Promise.all([
       db.from('accounts').select('*').eq('id', id).maybeSingle(),
       db.from('sessions').select('*').eq('account_id', id).gte('started_at', since)
         .order('started_at', { ascending: false }).limit(SESSION_LIMIT),
@@ -35,12 +35,15 @@ export function renderAccount(main, routeName) {
         .order('last_seen_at', { ascending: false }),
       // Optional: a failed or slow load falls back to the built-in version for the outdated badge.
       optionalResult(db.from('reporter_release').select('version').eq('id', 1).maybeSingle(), OPTIONAL_TIMEOUT_MS),
+      // Optional: without it the page simply has no limit rings.
+      optionalResult(db.from('account_status').select('*').eq('account_id', id).maybeSingle(), OPTIONAL_TIMEOUT_MS),
     ]);
     check(acct, sessions, history, events, devices, settings, live);
     return { now: new Date(), acct: acct.data, sessions: sessions.data, history: history.data,
       idleHours: settings.data?.idle_alert_hours, live: live.data,
       events: events.data, devices: new Map(devices.data.map((d) => [d.id, d.name])),
-      deviceRows: devices.data, latestReporter: latestReporterVersion(release) };
+      deviceRows: devices.data, latestReporter: latestReporterVersion(release),
+      status: status && !status.error ? status.data : null };
   };
 
   const reload = mountPage(main, load, (d) => draw(main, d, state, reload));
@@ -62,13 +65,18 @@ function draw(main, d, state, reload) {
 
   const a = d.acct;
   const live = liveState(d.sessions, d.now, d.idleHours);
+  const st = d.status || {};
   const header = h('div', null,
-    h('p', null, h('a', { href: '#overview' }, '< Overview')),
-    h('h1', null, a.label, h('span', { class: `badge ${live}` }, live)),
-    h('p', { class: 'muted' },
-      `${a.kind} account${a.owner ? ` · ${a.owner}` : ''} · ${ACCOUNT_STATE[a.state] || a.state} since ${ago(a.state_since, d.now)}`,
-      a.current_device_id ? ` · on ${devName(a.current_device_id)}` : '',
-      a.current_project ? ` · project ${a.current_project}` : ''));
+    h('p', null, h('a', { href: '#overview' }, '‹ Overview')),
+    h('div', { class: 'acc-top', style: 'margin-bottom:1rem' },
+      limitRings(livePct(st.seven_day_pct, st.seven_day_resets_at, d.now), livePct(st.five_hour_pct, st.five_hour_resets_at, d.now), a.label),
+      h('div', { class: 'acc-body' },
+        h('h1', { style: 'margin:0' }, a.label, ' ', h('span', { class: `badge ${live}` }, live)),
+        h('p', { class: 'muted', style: 'margin:.2rem 0 .5rem' },
+          `${a.kind} account${a.owner ? ` · ${a.owner}` : ''} · ${ACCOUNT_STATE[a.state] || a.state} since ${ago(a.state_since, d.now)}`,
+          a.current_device_id ? ` · on ${devName(a.current_device_id)}` : '',
+          a.current_project ? ` · project ${a.current_project}` : ''),
+        limitRows(st, d.now))));
 
   const history = h('section', null,
     h('h2', null, 'Assignment history', h('span', { class: 'count' }, d.history.length)),
@@ -172,11 +180,11 @@ function sessionItem(s) {
     ['Local IP', s.local_ip], ['Public IP', s.public_ip], ['Started', fmtDate(s.started_at)],
     ['Ended', s.ended_at ? `${fmtDate(s.ended_at)}${s.end_reason ? ` (${s.end_reason})` : ''}` : `still ${s.state}`],
     ['Duration', dur], ['Model', s.model], ['Input tokens', Number(s.input_tokens).toLocaleString('en-US')],
-    ['Output tokens', Number(s.output_tokens).toLocaleString('en-US')], ['Cost', `$${Number(s.cost_usd).toFixed(4)}`],
+    ['Output tokens', Number(s.output_tokens).toLocaleString('en-US')], ['Cost', `$${(Number(s.cost_usd) || 0).toFixed(4)}`],
   ];
   return h('details', null,
     h('summary', null,
       h('strong', null, s.title || '(untitled)'),
-      h('small', null, `${s.device} · ${fmtDate(s.started_at)} · ${dur} · $${Number(s.cost_usd).toFixed(2)}`)),
+      h('small', null, `${s.device} · ${fmtDate(s.started_at)} · ${dur} · $${(Number(s.cost_usd) || 0).toFixed(2)}`)),
     h('dl', null, fields.flatMap(([k, v]) => [h('dt', null, k), h('dd', null, v || '-')])));
 }

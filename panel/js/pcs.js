@@ -1,30 +1,39 @@
-// PCs page: one row per PC with its reporter version, last report, last background check, signed-in
+// PCs page: one card per PC with its reporter version, last report, last background check, signed-in
 // accounts, open messages and problems from the last 7 days (pc_health()). DOM only via h().
 import { db } from './db.js';
 import { h } from './dom.js';
 import { mountPage, check, fmtDate } from './page.js';
 import { ago, checkLate } from './logic.js';
-import { openMessageDialog } from './messages.js';
 
 const badge = (cls, text) => h('span', { class: `badge ${cls}` }, text);
 
-function row(p, latest, now, reload) {
+const isQuiet = (p, now) => !p.last_seen_at || now - new Date(p.last_seen_at).getTime() > 7 * 86400000;
+const isHealthy = (p, now) => !p.outdated && !checkLate(p, now) && !isQuiet(p, now);
+
+function card(p, latest, now) {
   const problems = [];
-  if (p.outdated) problems.push(badge('outdated', `Update to ${latest}`));
-  if (checkLate(p, now)) problems.push(badge('outdated', 'Background check stopped'));
-  if (!p.last_seen_at || now - new Date(p.last_seen_at).getTime() > 7 * 86400000) problems.push(badge('msg-off', 'Not seen for 7+ days'));
-  const recent = (p.problems || []).map((x) => h('li', null, h('small', { class: 'muted' }, `${fmtDate(x.at)} `), x.text));
-  return h('tr', null,
-    h('td', { 'data-label': 'PC' }, h('strong', null, p.name)),
-    h('td', { 'data-label': 'Reporter' }, p.reporter_version || '-'),
-    h('td', { 'data-label': 'Last report' }, p.last_seen_at ? ago(p.last_seen_at, now) : 'never'),
-    h('td', { 'data-label': 'Last check' }, p.last_poll_at ? ago(p.last_poll_at, now) : 'never'),
-    h('td', { 'data-label': 'Signed in' }, (p.signed_in || []).length ? p.signed_in.join(', ') : '-'),
-    h('td', { 'data-label': 'Open messages' }, String(p.open_messages ?? 0)),
-    h('td', { 'data-label': 'Status' },
-      problems.length ? problems : badge('msg-done', 'OK'),
-      recent.length ? h('ul', { class: 'pc-problems' }, recent) : null),
-    h('td', null, h('button', { type: 'button', onclick: () => openMessageDialog({ deviceId: p.id, deviceName: p.name }, reload) }, 'Message')));
+  if (p.outdated) problems.push(badge('bad', `Update to ${latest}`));
+  if (checkLate(p, now)) problems.push(badge('bad', 'Background check stopped'));
+  const quiet = isQuiet(p, now);
+  if (quiet) problems.push(badge('off', 'Not seen for 7+ days'));
+  const bad = problems.length > 0 && !quiet;
+  const recent = (p.problems || []).map((x) => h('li', null, `${fmtDate(x.at)}: ${x.text}`));
+  const open = Number(p.open_messages) || 0;
+  return h('article', { class: `pc${bad ? ' bad' : ''}` },
+    h('div', { class: 'pc-head' },
+      h('span', { class: `dot${bad ? ' bad' : quiet ? ' off' : ''}`, 'aria-hidden': 'true' }),
+      h('h2', null, p.name),
+      h('small', { style: 'display:inline' }, p.last_seen_at ? `seen ${ago(p.last_seen_at, now)}` : 'never seen')),
+    h('div', { class: 'chiprow' },
+      problems.length ? problems : badge('ok', 'Healthy'),
+      badge('off', `v${p.reporter_version || '?'}`),
+      badge('off', `check ${p.last_poll_at ? ago(p.last_poll_at, now) : 'never'}`),
+      open ? badge('warn', `${open} open message${open === 1 ? '' : 's'}`) : null),
+    (p.signed_in || []).length ? h('small', null, `Signed in: ${p.signed_in.join(', ')}`) : null,
+    recent.length ? h('ul', { class: 'pc-problems' }, recent) : null,
+    h('div', { class: 'pc-actions' },
+      h('button', { type: 'button', onclick: () => { location.hash = `#messages?pc=${p.id}`; } }, 'Message'),
+      bad ? h('button', { type: 'button', class: 'ghost', onclick: () => { location.hash = '#setup/fix'; } }, 'Fix this PC') : null));
 }
 
 export function renderPcs(main) {
@@ -35,12 +44,13 @@ export function renderPcs(main) {
   }, (d) => {
     const now = Date.now();
     const list = d.devices || [];
+    const healthy = list.filter((p) => isHealthy(p, now)).length;
     main.replaceChildren(
-      h('h1', null, 'PCs', h('button', { type: 'button', class: 'link', onclick: reload }, 'Refresh')),
-      h('p', { class: 'muted' }, `Latest published reporter: ${d.latest || '-'}. "Last check" is the once-a-minute check for messages and updates; Setup, PC commands has commands to fix a PC.`),
-      list.length === 0 ? h('p', { class: 'muted' }, 'No PCs.') : h('section', { class: 'card' }, h('table', null,
-        h('thead', null, h('tr', null, ['PC', 'Reporter', 'Last report', 'Last check', 'Signed in', 'Open messages', 'Status', '']
-          .map((c) => h('th', { scope: 'col' }, c)))),
-        h('tbody', null, list.map((p) => row(p, d.latest, now, reload))))));
+      h('div', { class: 'page-head' },
+        h('h1', null, 'PCs'),
+        h('span', { class: 'muted grow' }, `${healthy} of ${list.length} healthy · latest reporter ${d.latest || '-'}`),
+        h('button', { type: 'button', class: 'ghost', onclick: reload }, 'Refresh')),
+      list.length === 0 ? h('p', { class: 'empty' }, 'No PCs yet. Add one in Setup.')
+        : h('div', { class: 'grid-cards' }, list.map((p) => card(p, d.latest, now))));
   });
 }

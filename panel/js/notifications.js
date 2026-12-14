@@ -7,7 +7,7 @@ export function renderNotifications(list, devices, accounts, now, onDismiss) {
   const items = notificationItems(list, devices, accounts);
   if (!items.length) return null;
   return h('section', { class: 'notifications', 'aria-label': 'Notifications' },
-    h('h2', null, 'Notifications', h('span', { class: 'count' }, items.length)),
+    h('h2', null, 'From the PCs', h('span', { class: 'count' }, items.length)),
     items.map((n) => {
       const { btn, err } = dismissControl('dismiss_notification', { p_id: n.id }, onDismiss, 'Dismiss notification');
       return h('div', { class: 'banner notice', role: 'status' },

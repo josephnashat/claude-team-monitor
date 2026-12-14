@@ -4,6 +4,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import { withTimeout, onStop, stopPage, check, fmtDate } from './page.js';
 import { openMessageDialog } from './messages.js';
 import { ago, optionalResult, needsUpdate, checkLate, FALLBACK_REPORTER_VERSION } from './logic.js';
+import { cmdBox, fixPcArea } from './fixpc.js';
 
 // Run an async action, showing its outcome in a status element.
 async function act(status, fn, okText, btn) {
@@ -101,29 +102,13 @@ function accountsSection() {
 }
 
 // ---- Devices ----
-// A Copy button for a readonly textarea; falls back to selecting the text.
-function copyButton(area, status) {
-  return h('button', { type: 'button', onclick: async () => {
-    try {
-      await navigator.clipboard.writeText(area.value);
-      status.textContent = 'Copied.';
-    } catch {
-      area.focus();
-      area.select();
-      status.textContent = 'Copy was refused. The text is selected, press Ctrl+C.';
-    }
-  } }, 'Copy');
-}
-
 // ---- Install the reporter (static: links and steps, no data) ----
 const REPO_URL = 'https://github.com/josephnashat/claude-team-monitor';
 const ZIP_URL = `${REPO_URL}/archive/refs/heads/main.zip`;
 export const UPDATE_COMMAND = 'powershell -ExecutionPolicy Bypass -File install.ps1';
 
 export function commandBox(label, text) {
-  const area = h('textarea', { readonly: true, rows: 2, 'aria-label': label }, text);
-  const status = h('small', { role: 'status' });
-  return h('div', null, area, h('div', { class: 'actions' }, copyButton(area, status), status));
+  return cmdBox(text, label);
 }
 
 function installSection() {
@@ -154,14 +139,11 @@ function installCommand(token) {
 }
 
 function tokenCard(box, name, token) {
-  const area = h('textarea', { readonly: true, rows: 4, 'aria-label': 'Install command' }, installCommand(token));
-  const status = h('small', { role: 'status' });
-  const copy = copyButton(area, status);
   const done = h('button', { type: 'button', class: 'link', onclick: () => { issued = null; box.replaceChildren(); } }, 'Done, hide it');
   box.replaceChildren(h('div', { class: 'token-card' },
     h('strong', null, `Device "${name}" created.`),
-    h('p', { class: 'error' }, 'This token is shown once. Copy the command now; it cannot be shown again.'),
-    area, h('div', { class: 'actions' }, copy, done, status)));
+    h('p', { class: 'error' }, 'This command holds the device token and is shown once. Copy it now.'),
+    cmdBox(installCommand(token), 'Install command'), h('div', { class: 'actions' }, done)));
 }
 
 function devicesSection() {
@@ -311,31 +293,6 @@ function releaseSection() {
 }
 
 // ---- PC commands (static: what to paste into PowerShell on a developer's PC) ----
-const PC_COMMANDS = [
-  ['Check the background check', 'Shows whether the once-a-minute check (updates and messages) is ready, when it last ran, and its result (0 means OK). Changes nothing.',
-    "Get-ScheduledTask 'ClaudeMonitor switch' | Select-Object State; Get-ScheduledTaskInfo 'ClaudeMonitor switch' | Select-Object LastRunTime, LastTaskResult, NextRunTime"],
-  ['Restart the background check', 'Runs the check now. Use it when a PC stops updating or does not get messages.',
-    "Start-ScheduledTask 'ClaudeMonitor switch'"],
-  ['Show the latest log lines', 'The last 20 lines of the reporter log: sends, updates, messages and errors. Message text is never logged.',
-    'Get-Content "$env:LOCALAPPDATA\\ClaudeMonitor\\reporter.log" -Tail 20'],
-  ['Show the installed version', 'The reporter version installed on this PC. Changes nothing.',
-    'Select-String -Path "$env:LOCALAPPDATA\\ClaudeMonitor\\ClaudeMonitor.psm1" -Pattern "ReporterVersion = " | Select-Object -First 1 -ExpandProperty Line'],
-  ['Open the reporter folder', 'Opens the folder where the reporter is installed, in File Explorer.',
-    'explorer "$env:LOCALAPPDATA\\ClaudeMonitor"'],
-  ['Reinstall or update by hand', 'Run inside the unzipped reporter folder (see "Install the reporter" above). Reuses the saved settings and recreates the background check if it is missing.',
-    UPDATE_COMMAND],
-  ['Uninstall', 'Removes the reporter and its hooks from this PC and restores the previous status line. Also revoke the device here.',
-    'powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\\ClaudeMonitor\\uninstall.ps1"'],
-];
-
-function pcCommandsSection() {
-  return h('section', { class: 'card setup' },
-    h('h2', null, 'PC commands'),
-    h('p', { class: 'muted' }, 'On the PC: open the Start menu, type PowerShell, open it, paste a command and press Enter. Send Joe or Claude what it prints if something looks wrong.'),
-    ...PC_COMMANDS.map(([title, what, cmd]) => h('div', null,
-      h('h3', null, title), h('p', null, what), commandBox(title, cmd))));
-}
-
 // ---- Settings (Alerts, Housekeeping) ----
 async function loadSettings() {
   const r = await db.from('settings').select('*').eq('id', 1).maybeSingle();
@@ -417,7 +374,93 @@ function housekeepingSection() {
   });
 }
 
-export function renderSetup(main) {
+// ---- Add a PC: name it, run one command on it, wait for its first report ----
+function addPcArea() {
+  let dev = null;      // { id, name } once created
+  let token = null;    // plain token, in memory only while this page is open
+  let seenAt = null;
+  let timer = null;
+  onStop(() => { clearInterval(timer); token = null; });
+  const card = h('section', { class: 'card' });
+  const status = h('small', { role: 'status' });
+
+  const step = (n, state, title, ...body) => h('li', { class: `step ${state}` },
+    h('span', { class: 'step-n', 'aria-label': state === 'done' ? 'Done' : null }, state === 'done' ? '✓' : String(n)),
+    h('div', { class: 'step-body' }, h('h3', null, title), ...body));
+
+  function watch() {
+    clearInterval(timer);
+    timer = setInterval(async () => {
+      let r;
+      try { r = await db.from('devices').select('id, last_seen_at').eq('id', dev.id).maybeSingle(); } catch { return; } // try again in 5 s
+      if (r?.data?.last_seen_at) { seenAt = r.data.last_seen_at; clearInterval(timer); token = null; draw(); }
+    }, 5000);
+  }
+
+  function draw() {
+    const nameForm = h('form', { class: 'row-form', onsubmit: async (e) => {
+      e.preventDefault();
+      const name = e.target.name.value.trim();
+      if (!name) { status.className = 'error'; status.textContent = 'Type a name for the PC.'; return; }
+      const ok = await act(status, async () => {
+        const r = await db.rpc('create_device', { p_name: name });
+        check(r);
+        token = r.data;
+      }, 'Created.', e.submitter);
+      if (!ok) return;
+      const r = await db.from('devices').select('id, name').eq('name', name).maybeSingle();
+      dev = r.data || { id: null, name };
+      if (dev.id) watch();
+      draw();
+    } }, field('PC name', input('name', '', { required: true, placeholder: 'e.g. Karim', autocomplete: 'off' })),
+    h('button', { type: 'submit' }, 'Create'), status);
+
+    const s1 = dev ? step(1, 'done', 'Name the PC', h('p', { class: 'muted' }, 'Named ', h('strong', null, dev.name), '. You can rename it later.'))
+      : step(1, 'now', 'Name the PC', h('p', { class: 'muted' }, 'Usually the developer\'s name. It is how the PC shows up everywhere here.'), nameForm);
+    const s2state = !dev ? '' : seenAt ? 'done' : 'now';
+    const s2 = step(2, s2state, `On ${dev ? `${dev.name}'s` : 'the'} PC, run the install`,
+      ...(s2state === 'now' ? [
+        h('ol', { style: 'margin:0;padding-left:1.2rem;display:grid;gap:.3rem' },
+          h('li', null, 'Download ', h('a', { href: ZIP_URL, target: '_blank', rel: 'noopener' }, 'the reporter ZIP'), ' and unzip it.'),
+          h('li', null, 'Open the unzipped folder, then its ', h('strong', null, 'reporter'), ' folder. Click the address bar, type ', h('strong', null, 'powershell'), ' and press Enter. Not "Run as administrator".'),
+          h('li', null, 'Paste this command and press Enter. It ends with "Test call result: ok".')),
+        token ? cmdBox(installCommand(token), 'Install command')
+          : h('p', { class: 'error' }, 'The install command was shown once and is gone. Revoke this PC in Setup › PCs and add it again.'),
+        h('small', null, 'The command holds this PC\'s secret token. Send it to the developer privately, never in a group chat. It is shown only on this page, once.'),
+      ] : s2state === 'done' ? [h('p', { class: 'muted' }, 'Installed.')] : [h('p', { class: 'muted' }, 'Comes after step 1.')]));
+    const s3state = seenAt ? 'done' : '';
+    const s3 = step(3, s3state, 'Wait for the first report',
+      seenAt ? h('p', null, h('strong', null, `${dev.name} reported in at ${fmtDate(seenAt)}.`), ' All set. Restart Claude Code on that PC once.')
+        : h('p', { class: 'muted' }, dev ? `Watching for ${dev.name}. This turns green by itself, no need to refresh.` : 'This turns green by itself once the PC reports in.'));
+    card.replaceChildren(...[
+      h('h2', null, 'Add a PC'),
+      h('p', { class: 'muted', style: 'margin-top:-.4rem' }, 'Three steps, about two minutes. You need the PC in front of you, or someone sitting at it.'),
+      h('ol', { class: 'steps' }, s1, s2, s3),
+      seenAt || dev ? h('button', { type: 'button', class: 'ghost', onclick: () => { clearInterval(timer); dev = null; token = null; seenAt = null; draw(); } }, 'Add another PC') : null,
+    ].filter(Boolean));
+  }
+  draw();
+  return card;
+}
+
+const AREAS = [
+  ['add', 'Add a PC', () => [addPcArea()]],
+  ['pcs', 'PCs', () => [devicesSection(), installSection()]],
+  ['accounts', 'Accounts', () => [accountsSection()]],
+  ['fix', 'Fix a PC', () => [fixPcArea()]],
+  ['updates', 'Reporter updates', () => [releaseSection()]],
+  ['alerts', 'Telegram and alerts', () => [alertsSection()]],
+  ['housekeeping', 'Housekeeping', () => [housekeepingSection()]],
+];
+
+export function renderSetup(main, _name, route) {
   stopPage();
-  main.replaceChildren(h('h1', null, 'Setup'), installSection(), accountsSection(), devicesSection(), releaseSection(), pcCommandsSection(), alertsSection(), housekeepingSection());
+  const sub = AREAS.some(([id]) => id === route?.sub) ? route.sub : 'add';
+  const [, title, build] = AREAS.find(([id]) => id === sub);
+  main.replaceChildren(
+    h('div', { class: 'setup-layout' },
+      h('nav', { class: 'setup-menu', 'aria-label': 'Setup areas' },
+        h('h1', { style: 'margin:0 0 .6rem;flex:none' }, 'Setup'),
+        AREAS.map(([id, label]) => h('a', { href: `#setup/${id}`, 'aria-current': id === sub ? 'page' : null }, label))),
+      h('div', { class: 'setup-area', 'aria-label': title }, ...build())));
 }

@@ -1,7 +1,7 @@
 process.env.TZ = 'UTC';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, needsUpdate, latestReporterVersion, FALLBACK_REPORTER_VERSION } from '../js/logic.js';
+import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, needsUpdate, latestReporterVersion, FALLBACK_REPORTER_VERSION , parseRoute, limitTone, resetText, ringDash, pickedHistory } from '../js/logic.js';
 
 const now = new Date('2026-12-08T12:00:00Z');
 const minAgo = (m) => new Date(now.getTime() - m * 60000).toISOString();
@@ -372,4 +372,53 @@ test('usageDaily: sums hours per day by kind, sorted by day', () => {
 test('unusedAccounts: labels with no hours', () => {
   assert.deepEqual(unusedAccounts([{ label: 'A', hours: 0 }, { label: 'B', hours: 1.2 }, { label: 'C', hours: null }]), ['A', 'C']);
   assert.deepEqual(unusedAccounts(undefined), []);
+});
+
+test('parseRoute splits page, sub page and query', () => {
+  assert.deepEqual((({ page, sub, name }) => ({ page, sub, name }))(parseRoute('#setup/fix')), { page: 'setup', sub: 'fix', name: 'setup/fix' });
+  const r = parseRoute('#messages?pc=abc');
+  assert.equal(r.page, 'messages');
+  assert.equal(r.params.get('pc'), 'abc');
+  assert.equal(parseRoute('').page, 'overview');
+  assert.equal(parseRoute('#account-1234').name, 'account-1234');
+});
+
+test('limitTone: green under 60, amber from 60, red from 85, none when unknown', () => {
+  assert.equal(limitTone(59), 'ok');
+  assert.equal(limitTone(60), 'warn');
+  assert.equal(limitTone(84.9), 'warn');
+  assert.equal(limitTone(85), 'bad');
+  assert.equal(limitTone(null), 'none');
+  assert.equal(limitTone(undefined), 'none');
+});
+
+test('resetText: clock time plus time left; weekday only on another day', () => {
+  const now = new Date('2026-12-14T14:32:00Z'); // a Monday
+  assert.equal(resetText(null, now), 'no data yet');
+  assert.equal(resetText('2026-12-14T14:00:00Z', now), 'reset since last report');
+  assert.equal(resetText('2026-12-14T16:10:00Z', now), '16:10, in 1 h 38 min');
+  assert.equal(resetText('2026-12-14T15:05:00Z', now), '15:05, in 33 min');
+  assert.equal(resetText('2026-12-15T01:00:00Z', now), 'Tue 01:00, in 10 h 28 min');
+  assert.equal(resetText('2026-12-16T18:40:00Z', now), 'Wed 18:40, in 2 days');
+  assert.equal(resetText('2026-12-15T18:00:00Z', now), 'Tue 18:00, in 1 day');
+});
+
+test('ringDash: arc length then full circumference, clamped to 0..100', () => {
+  const c = (2 * Math.PI * 48).toFixed(1);
+  assert.equal(ringDash(50, 48), `${(Math.PI * 48).toFixed(1)} ${c}`);
+  assert.equal(ringDash(140, 48), `${c} ${c}`);
+  assert.equal(ringDash(-5, 48), `0.0 ${c}`);
+  assert.equal(ringDash(null, 48), `0.0 ${c}`);
+});
+
+test('pickedHistory: only picked PCs, newest first, replies as their own items', () => {
+  const messages = [
+    { id: 1, device_id: 'a', created_at: '2026-12-14T10:00:00Z', replied_at: '2026-12-14T10:05:00Z' },
+    { id: 2, device_id: 'b', created_at: '2026-12-14T11:00:00Z' },
+  ];
+  const notes = [{ id: 9, device_id: 'a', created_at: '2026-12-14T09:00:00Z' }];
+  const out = pickedHistory(messages, notes, new Set(['a']));
+  assert.deepEqual(out.map((x) => [x.who, x.item.id, x.deviceId]), [['pc', 1, 'a'], ['joe', 1, 'a'], ['pc', 9, 'a']]);
+  assert.equal(pickedHistory(messages, notes, new Set()).length, 0);
+  assert.equal(pickedHistory(messages, notes, new Set(['a', 'b']))[0].item.id, 2);
 });

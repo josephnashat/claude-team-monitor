@@ -4,7 +4,7 @@ import { db } from './db.js';
 import { h } from './dom.js';
 import {
   MESSAGE_MAX, messageState, messageStateText, messageOpen, messageBlockReason, messageTextError,
-  switchMessageText, threadItems, broadcastTargets, checkLate,
+  switchMessageText, pickedHistory,
 } from './logic.js';
 import { mountPage, check, fmtDate, onStop } from './page.js';
 
@@ -82,24 +82,6 @@ function cancelButton(m, onDone) {
   return h('span', { class: 'msg-cancel' }, btn, err);
 }
 
-function threadRow(t, onChange) {
-  const when = fmtDate(t.at);
-  if (t.who === 'joe') {
-    const m = t.item;
-    const state = messageState(m);
-    return h('li', { class: 'msg joe' },
-      h('div', { class: 'msg-head' }, h('strong', null, `${KIND_TEXT[m.kind] || m.kind} from you`), ' ',
-        h('span', { class: `badge ${BADGE_CLASS[state]}` }, messageStateText(state)),
-        h('small', { class: 'muted' }, when),
-        messageOpen(m) ? cancelButton(m, onChange) : null),
-      h('div', { class: 'pr-text' }, m.text));
-  }
-  const isReply = t.item.reply !== undefined;
-  return h('li', { class: 'msg pc' },
-    h('div', { class: 'msg-head' }, h('strong', null, isReply ? 'Reply' : 'Note from the PC'), h('small', { class: 'muted' }, when)),
-    h('div', { class: 'pr-text' }, isReply ? t.item.reply : t.item.text));
-}
-
 async function loadPage() {
   const since = new Date(Date.now() - THREAD_DAYS * 86400000).toISOString();
   const [devices, messages, notes] = await Promise.all([
@@ -113,56 +95,149 @@ async function loadPage() {
   return { devices: devices.data, messages: messages.data, notes: notes.data };
 }
 
-function deviceCard(dev, d, reload) {
-  const items = threadItems(d.messages.filter((m) => m.device_id === dev.id),
-    d.notes.filter((n) => n.device_id === dev.id));
-  const reason = messageBlockReason(dev);
-  return h('section', { class: 'card msg-card' },
-    h('h2', null, dev.name, h('small', { class: 'muted' }, `reporter ${dev.reporter_version || '-'}`),
-      checkLate(dev) ? h('span', { class: 'badge outdated' }, 'Background check stopped') : null),
-    items.length === 0 ? h('p', { class: 'muted' }, `Nothing in the last ${THREAD_DAYS} days.`)
-      : h('ul', { class: 'msg-thread' }, items.map((t) => threadRow(t, reload))),
-    reason ? h('p', { class: 'error' }, reason)
-      : sendBox({ send: sendMessage({ deviceId: dev.id }), onSent: reload }));
+
+function bubble(t, devName, onChange) {
+  const when = fmtDate(t.at);
+  if (t.who === 'joe') {
+    const m = t.item;
+    const state = messageState(m);
+    return h('li', { class: 'bubble you' },
+      h('div', { class: 'head' }, h('strong', null, `You to ${devName}`), h('small', null, when),
+        h('span', { class: `badge ${BADGE_CLASS[state]}` }, messageStateText(state)),
+        messageOpen(m) ? cancelButton(m, onChange) : null),
+      h('div', { class: 'pr-text' }, m.text));
+  }
+  const isReply = t.item.replied_at && t.at === t.item.replied_at;
+  return h('li', { class: 'bubble' },
+    h('div', { class: 'head' }, h('strong', null, isReply ? `${devName} replied` : `Note from ${devName}`), h('small', null, when)),
+    h('div', { class: 'pr-text' }, isReply ? t.item.reply : t.item.text));
 }
 
-// One message to every PC that can receive it (one send_message per PC). A failure on one PC does
-// not stop the others; the result line lists who got it and who did not.
-function broadcastCard(devices) {
-  const { targets, skipped } = broadcastTargets(devices);
-  const result = h('p', { class: 'muted', role: 'status' });
-  const skippedLine = skipped.length === 0 ? null
-    : h('p', { class: 'muted' }, `Skipped: ${skipped.map((s) => `${s.name} (${s.reason.toLowerCase()})`).join(', ')}.`);
-  return h('section', { class: 'card msg-card' },
-    h('h2', null, 'Message all PCs', h('small', { class: 'muted' }, `${targets.length} PC${targets.length === 1 ? '' : 's'}`)),
-    skippedLine,
-    targets.length === 0 ? h('p', { class: 'error' }, 'No PC can receive messages yet.')
-      : sendBox({
-        send: async (kind, text) => {
-          const failed = [];
-          for (const dev of targets) {
-            const { error } = await db.rpc('send_message', { p_device: dev.id, p_kind: kind, p_text: text, p_account: null, p_session: null });
-            if (error) failed.push(`${dev.name} (${error.message})`);
-          }
-          if (failed.length === targets.length) throw new Error(`Not sent: ${failed.join(', ')}`);
-          result.textContent = failed.length === 0 ? `Sent to ${targets.length} PCs. Press Refresh to see them below.`
-            : `Sent to ${targets.length - failed.length} of ${targets.length}. Not sent: ${failed.join(', ')}.`;
-        },
-      }),
+// Remembers the ticked PCs while the dashboard is open (survives Refresh and coming back to the page).
+let picked = null;
+// Unsent text and the last send result also survive the redraw that follows a send.
+let draft = '';
+let notice = null;
+let appliedWant = null;
+
+function composeCard(devices, onSent) {
+  const usable = devices.filter((d) => !messageBlockReason(d));
+  const blocked = devices.filter((d) => messageBlockReason(d));
+  const usableIds = new Set(usable.map((d) => d.id));
+  for (const id of [...picked]) if (!usableIds.has(id)) picked.delete(id);
+  const chips = new Map();
+  let onPick = () => {};
+  const all = h('button', { type: 'button', class: 'chip', onclick: () => {
+    const on = picked.size !== usable.length;
+    picked.clear();
+    if (on) usable.forEach((d) => picked.add(d.id));
+    refreshPicks();
+  } }, 'All');
+  for (const d of devices) {
+    const reason = messageBlockReason(d);
+    chips.set(d.id, h('button', { type: 'button', class: 'chip', disabled: !!reason, title: reason || null, onclick: () => {
+      if (picked.has(d.id)) picked.delete(d.id); else picked.add(d.id);
+      refreshPicks();
+    } }, d.name));
+  }
+  const legend = h('legend', { style: 'padding:0;font-weight:700' });
+  const kind = h('select', { 'aria-label': 'Kind' }, h('option', { value: 'task' }, 'Task'), h('option', { value: 'note' }, 'Note'));
+  const text = h('textarea', { rows: 4, class: 'pr-input', 'aria-label': 'Message', placeholder: 'Write your message' });
+  const count = h('small', { class: 'muted grow', 'aria-live': 'polite' });
+  const btn = h('button', { type: 'button', class: 'primary' });
+  const result = h('p', { class: notice?.cls || 'muted', role: 'status', style: 'margin:0' }, notice?.text || '');
+  notice = null;
+  text.value = draft;
+  let sending = false;
+  function update() {
+    count.textContent = `${text.value.length} / ${MESSAGE_MAX}`;
+    btn.textContent = sending ? 'Sending...' : picked.size === 1 ? 'Send to 1 PC' : `Send to ${picked.size} PCs`;
+    btn.disabled = sending || picked.size === 0 || messageTextError(text.value) !== null;
+    for (const c of [all, kind, ...chips.values()]) if (!c.title) c.disabled = sending;
+  }
+  function refreshPicks() {
+    all.setAttribute('aria-pressed', String(usable.length > 0 && picked.size === usable.length));
+    for (const [id, c] of chips) c.setAttribute('aria-pressed', String(picked.has(id)));
+    legend.textContent = `To (${picked.size} picked)`;
+    update();
+    onPick();
+  }
+  text.addEventListener('input', () => { draft = text.value; update(); });
+  btn.addEventListener('click', async () => {
+    if (sending) return;
+    const targets = usable.filter((d) => picked.has(d.id));
+    const body = text.value.trim();
+    sending = true;
+    text.disabled = true;
+    update();
+    const failed = [];
+    for (const d of targets) {
+      let error;
+      try {
+        ({ error } = await db.rpc('send_message', { p_device: d.id, p_kind: kind.value, p_text: body, p_account: null, p_session: null }));
+      } catch (e) { error = e; }
+      if (error) failed.push({ d, why: error.message || String(error) });
+      else picked.delete(d.id); // sent: un-pick, so sending again only goes to the PCs that failed
+    }
+    sending = false;
+    text.disabled = false;
+    const failText = failed.map((f) => `${f.d.name} (${f.why})`).join(', ');
+    if (failed.length === targets.length) {
+      targets.forEach((d) => picked.add(d.id));
+      result.className = 'error';
+      result.textContent = `Not sent: ${failText}`;
+      refreshPicks();
+      return;
+    }
+    if (failed.length === 0) {
+      targets.forEach((d) => picked.add(d.id)); // keep the same picks for the next message
+      draft = '';
+      notice = { cls: 'muted', text: `Sent to ${targets.map((d) => d.name).join(', ')}.` };
+    } else {
+      draft = body; // keep the text; only the failed PCs stay picked
+      notice = { cls: 'error', text: `Sent to ${targets.length - failed.length} of ${targets.length}. Not sent: ${failText}. Press Send to try those again.` };
+    }
+    onSent();
+  });
+  const el = h('section', { class: 'card msg-compose', 'aria-label': 'New message' },
+    h('fieldset', { style: 'border:0;margin:0;padding:0;display:grid;gap:.6rem;min-width:0' }, legend,
+      h('div', { class: 'chips' }, all, ...chips.values()),
+      blocked.length ? h('small', null, blocked.map((d) => `${d.name}: ${messageBlockReason(d).toLowerCase()}`).join('. ') + '.') : null),
+    h('label', null, h('span', null, 'Message'), text),
+    h('div', { class: 'compose-foot' }, count, kind, btn),
     result);
+  return { el, setOnPick: (fn) => { onPick = fn; refreshPicks(); } };
 }
 
-export function renderMessages(main) {
+export function renderMessages(main, _name, route) {
+  const want = route?.params?.get('pc');
   const reload = mountPage(main, loadPage, (d) => {
+    if (want && want !== appliedWant) {
+      appliedWant = want; // #messages?pc=<id> picks that PC once, not on every refresh
+      picked = new Set([want]);
+    } else if (picked === null) {
+      picked = new Set(d.devices.filter((x) => !messageBlockReason(x)).map((x) => x.id));
+    }
+    if (!want) appliedWant = null;
+    const names = new Map(d.devices.map((x) => [x.id, x.name]));
+    const history = h('ul', { class: 'thread' });
+    const drawHistory = () => {
+      const items = pickedHistory(d.messages, d.notes, picked);
+      history.replaceChildren(...(items.length ? items.map((t) => bubble(t, names.get(t.deviceId) || 'PC', reload))
+        : [h('li', { class: 'empty' }, picked.size ? `Nothing in the last ${THREAD_DAYS} days for the PCs you picked.` : 'Pick one or more PCs above to see their messages.')]));
+    };
+    const compose = composeCard(d.devices, reload);
     main.replaceChildren(
-      h('h1', null, 'Messages', h('button', { type: 'button', class: 'link', onclick: reload }, 'Refresh')),
-      h('p', { class: 'muted' }, `The last ${THREAD_DAYS} days. A developer sees your message in a small window on their PC. Messages never use any Claude usage.`),
-      ...(d.devices.length === 0 ? [h('p', { class: 'muted' }, 'No devices.')]
-        : [broadcastCard(d.devices), ...d.devices.map((dev) => deviceCard(dev, d, reload))]));
+      h('div', { class: 'page-head' }, h('h1', { class: 'grow' }, 'Messages'),
+        h('button', { type: 'button', class: 'ghost', onclick: reload }, 'Refresh')),
+      h('p', { class: 'lede' }, 'A developer sees your message in a small window on their PC. Messages never use any Claude usage.'),
+      d.devices.length === 0 ? h('p', { class: 'empty' }, 'No PCs yet. Add one in Setup.') : compose.el,
+      h('h2', null, `Last ${THREAD_DAYS} days`, h('small', { style: 'display:inline;font-weight:400;font-family:var(--text)' }, 'for the PCs you picked')),
+      history);
+    compose.setOnPick(drawHistory);
   });
 }
 
-// A modal dialog that belongs to the current page: leaving the page closes it without onDone.
 function makeDialog(title, onDone) {
   const body = h('div', { class: 'sw-body' }, h('p', { class: 'muted' }, 'Loading...'));
   const closeBtn = h('button', { type: 'button', onclick: () => dlg.close() }, 'Close');

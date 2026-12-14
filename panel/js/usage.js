@@ -79,7 +79,7 @@ export function renderUsage(main) {
     return r.data;
   }, (d) => {
     const toggle = h('div', { class: 'toggle', role: 'group', 'aria-label': 'Period' }, [7, 30, 90].map((n) =>
-      h('button', { type: 'button', 'aria-pressed': n === days, onclick: () => { if (n !== days) { days = n; reload(); } } }, `${n} days`)));
+      h('button', { type: 'button', 'aria-pressed': String(n === days), onclick: () => { if (n !== days) { days = n; reload(); } } }, `${n} days`)));
     main.replaceChildren(
       h('h1', null, 'Usage', toggle),
       h('p', { class: 'muted' }, `The last ${days} days. Hours count the time a Claude Code session was open on that account or PC.`),
