@@ -18,9 +18,22 @@ const KIND_TEXT = { task: 'Task', note: 'Note', switch: 'Switch account', notify
 
 const errorLine = (e) => h('p', { class: 'error', role: 'alert' }, e?.message || String(e));
 
+// "Send to": PC + Telegram, PC only or Telegram only. The choice stays while the dashboard is open.
+function deliverPicker() {
+  const btns = Object.entries(DELIVER_TEXT).map(([v, label]) => h('button', {
+    type: 'button', class: 'chip', 'aria-pressed': String(deliver === v), 'data-v': v,
+    onclick: () => { deliver = v; btns.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === deliver))); } }, label));
+  const el = h('div', { style: 'display:grid;gap:.3rem' },
+    h('div', { class: 'chips', role: 'group', 'aria-label': 'Send to' },
+      h('span', { class: 'muted', style: 'align-self:center' }, 'Send to'), ...btns),
+    h('small', { class: 'muted' }, 'Telegram is the chat linked to that PC (PCs page). With Telegram only, nothing pops up on the PC.'));
+  return { btns, el };
+}
+
 // Text box with a live count and a Send button. send(kind, text) must throw on failure.
 // onSent() runs after a successful send.
 function sendBox({ send, onSent, initialText = '' }) {
+  const { el: deliverEl } = deliverPicker();
   const kind = h('select', { 'aria-label': 'Kind' },
     h('option', { value: 'task' }, 'Task'), h('option', { value: 'note' }, 'Note'));
   const text = h('textarea', { rows: 4, class: 'pr-input', 'aria-label': 'Message' });
@@ -53,13 +66,14 @@ function sendBox({ send, onSent, initialText = '' }) {
   update();
   return h('div', { class: 'msg-send' },
     h('label', null, h('span', null, 'Kind'), kind),
+    deliverEl,
     h('label', null, h('span', null, 'Message'), text), count,
     h('div', { class: 'actions' }, btn), error);
 }
 
 const sendMessage = (args) => async (kind, text) => {
   const { error } = await db.rpc('send_message', {
-    p_device: args.deviceId, p_kind: kind, p_text: text,
+    p_device: args.deviceId, p_kind: kind, p_text: text, p_deliver: deliver,
     p_account: args.accountId ?? null, p_session: args.sessionId ?? null,
   });
   if (error) throw error;
@@ -114,6 +128,7 @@ function bubble(t, devName, onChange, names) {
     return h('li', { class: 'bubble you' },
       h('div', { class: 'head' }, h('strong', null, `You to ${devName}`), h('small', null, when),
         h('span', { class: `badge ${BADGE_CLASS[state]}` }, messageStateText(state)),
+        m.deliver && m.deliver !== 'both' ? h('span', { class: 'badge' }, DELIVER_TEXT[m.deliver]) : null,
         messageOpen(m) ? cancelButton(m, onChange) : null),
       h('div', { class: 'pr-text' }, m.text));
   }
@@ -129,6 +144,9 @@ let picked = null;
 let draft = '';
 let notice = null;
 let appliedWant = null;
+// Where messages go: the PC's window and its Telegram chat, the window only, or Telegram only.
+let deliver = 'both';
+const DELIVER_TEXT = { both: 'PC + Telegram', pc: 'PC only', telegram: 'Telegram only' };
 
 function composeCard(devices, onSent) {
   const usable = devices.filter((d) => !messageBlockReason(d));
@@ -151,6 +169,7 @@ function composeCard(devices, onSent) {
     } }, d.name));
   }
   const legend = h('legend', { style: 'padding:0;font-weight:700' });
+  const { btns: deliverBtns, el: deliverEl } = deliverPicker();
   const kind = h('select', { 'aria-label': 'Kind' }, h('option', { value: 'task' }, 'Task'), h('option', { value: 'note' }, 'Note'));
   const text = h('textarea', { rows: 4, class: 'pr-input', 'aria-label': 'Message', placeholder: 'Write your message' });
   const count = h('small', { class: 'muted grow', 'aria-live': 'polite' });
@@ -163,7 +182,7 @@ function composeCard(devices, onSent) {
     count.textContent = `${text.value.length} / ${MESSAGE_MAX}`;
     btn.textContent = sending ? 'Sending...' : picked.size === 1 ? 'Send to 1 PC' : `Send to ${picked.size} PCs`;
     btn.disabled = sending || picked.size === 0 || messageTextError(text.value) !== null;
-    for (const c of [all, kind, ...chips.values()]) if (!c.title) c.disabled = sending;
+    for (const c of [all, kind, ...deliverBtns, ...chips.values()]) if (!c.title) c.disabled = sending;
   }
   function refreshPicks() {
     all.setAttribute('aria-pressed', String(usable.length > 0 && picked.size === usable.length));
@@ -184,7 +203,7 @@ function composeCard(devices, onSent) {
     for (const d of targets) {
       let error;
       try {
-        ({ error } = await db.rpc('send_message', { p_device: d.id, p_kind: kind.value, p_text: body, p_account: null, p_session: null }));
+        ({ error } = await db.rpc('send_message', { p_device: d.id, p_kind: kind.value, p_text: body, p_account: null, p_session: null, p_deliver: deliver }));
       } catch (e) { error = e; }
       if (error) failed.push({ d, why: error.message || String(error) });
       else picked.delete(d.id); // sent: un-pick, so sending again only goes to the PCs that failed
@@ -213,6 +232,7 @@ function composeCard(devices, onSent) {
     h('fieldset', { style: 'border:0;margin:0;padding:0;display:grid;gap:.6rem;min-width:0' }, legend,
       h('div', { class: 'chips' }, all, ...chips.values()),
       blocked.length ? h('small', null, blocked.map((d) => `${d.name}: ${messageBlockReason(d).toLowerCase()}`).join('. ') + '.') : null),
+    deliverEl,
     h('label', null, h('span', null, 'Message'), text),
     h('div', { class: 'compose-foot' }, count, kind, btn),
     result);
