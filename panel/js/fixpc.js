@@ -24,7 +24,6 @@ export function cmdBox(text, label = 'Command') {
 
 const PS = 'Normal PowerShell';
 const LOG = '"$env:LOCALAPPDATA\\ClaudeMonitor\\reporter.log"';
-export const REINSTALL_CMD = 'powershell -ExecutionPolicy Bypass -File install.ps1';
 
 export const FIXES = [
   {
@@ -64,15 +63,13 @@ export const FIXES = [
   },
   {
     id: 'reinstall', title: 'Reinstall the reporter', hint: 'Files are missing, or nothing else worked.', safe: 'Keeps the saved settings',
-    why: 'Installs the reporter again with the settings already saved on the PC, and recreates the background check.',
+    why: 'Downloads the published reporter, checks its fingerprint, and installs it again with the settings already saved on the PC. It also recreates the background check.',
     steps: [
-      { title: 'Download and unzip the reporter', where: 'Browser',
-        cmd: 'https://github.com/josephnashat/claude-team-monitor/archive/refs/heads/main.zip',
-        see: 'A folder claude-team-monitor-main. Open it, then its reporter folder.' },
-      { title: 'Open PowerShell in that folder and run', where: PS, cmd: REINSTALL_CMD,
+      { title: 'Paste this one line', where: PS,
+        cmd: 'irm https://josephnashat.github.io/claude-team-monitor/install.ps1 | iex; Install-ClaudeMonitor',
         see: '"Registered and started the scheduled task" and "Test call result: ok".' },
     ],
-    tip: 'Never use "Run as administrator". The install refuses and changes nothing.',
+    tip: 'It says the PC has no saved settings? Add the PC again in Setup, Add a PC, and use the line with -Code. Never use "Run as administrator".',
   },
   {
     id: 'remove', title: 'Remove the reporter', hint: 'The PC leaves the team.', safe: 'Removes the reporter from the PC',

@@ -376,3 +376,6 @@ export function pickedHistory(messages, notifications, picked) {
     .map((t) => ({ ...t, deviceId: t.item.device_id }))
     .reverse();
 }
+
+// The /notify-<name> command name for a PC, same rule as the server's command_name().
+export const commandName = (name) => String(name ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');

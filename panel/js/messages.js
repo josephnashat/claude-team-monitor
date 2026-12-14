@@ -14,7 +14,7 @@ const NOTE_LIMIT = 200;
 const BADGE_CLASS = {
   sent: 'msg-open', seen: 'msg-open', replied: 'msg-wait', done: 'msg-done', cancelled: 'msg-off', expired: 'msg-off',
 };
-const KIND_TEXT = { task: 'Task', note: 'Note', switch: 'Switch account' };
+const KIND_TEXT = { task: 'Task', note: 'Note', switch: 'Switch account', notify: 'From a PC' };
 
 const errorLine = (e) => h('p', { class: 'error', role: 'alert' }, e?.message || String(e));
 
@@ -96,8 +96,18 @@ async function loadPage() {
 }
 
 
-function bubble(t, devName, onChange) {
+function bubble(t, devName, onChange, names) {
   const when = fmtDate(t.at);
+  const from = t.item.from_device_id && t.item.device_id ? names.get(t.item.from_device_id) || 'A PC' : null;
+  if (t.who === 'joe' && from) {
+    // Sent by one PC to another with /notify-<pc>, or a reply coming back to the sending PC.
+    const m = t.item;
+    const state = messageState(m);
+    return h('li', { class: 'bubble' },
+      h('div', { class: 'head' }, h('strong', null, `${from} to ${devName}`), h('small', null, when),
+        m.kind === 'note' ? null : h('span', { class: `badge ${BADGE_CLASS[state]}` }, messageStateText(state))),
+      h('div', { class: 'pr-text' }, m.text));
+  }
   if (t.who === 'joe') {
     const m = t.item;
     const state = messageState(m);
@@ -222,8 +232,10 @@ export function renderMessages(main, _name, route) {
     const names = new Map(d.devices.map((x) => [x.id, x.name]));
     const history = h('ul', { class: 'thread' });
     const drawHistory = () => {
-      const items = pickedHistory(d.messages, d.notes, picked);
-      history.replaceChildren(...(items.length ? items.map((t) => bubble(t, names.get(t.deviceId) || 'PC', reload))
+      // A reply between two picked PCs shows once (as "X replied"), not again as a note to the sender.
+      const items = pickedHistory(d.messages, d.notes, picked)
+        .filter((t) => !(t.who === 'joe' && t.item.kind === 'note' && t.item.from_device_id && picked.has(t.item.from_device_id)));
+      history.replaceChildren(...(items.length ? items.map((t) => bubble(t, names.get(t.deviceId) || 'PC', reload, names))
         : [h('li', { class: 'empty' }, picked.size ? `Nothing in the last ${THREAD_DAYS} days for the PCs you picked.` : 'Pick one or more PCs above to see their messages.')]));
     };
     const compose = composeCard(d.devices, reload);

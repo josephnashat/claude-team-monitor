@@ -10,7 +10,7 @@ const code = (text) => h('code', null, text);
 
 function installHelp() {
   return card('Install on a new PC',
-    h('p', null, 'Go to Setup, then "Add a PC". It walks you through 3 steps: name the PC, run the install command on it (shown only once), and wait. Step 3 turns green by itself when the PC reports in.'),
+    h('p', null, 'Go to Setup, then "Add a PC". Name the PC, then on that PC paste one line into a normal PowerShell window (Start menu, type powershell). The line holds a one-time install code that works for 30 minutes. Step 3 turns green by itself when the PC reports in.'),
     h('p', { class: 'muted' }, 'It should end with "Test call result: ok". Then restart Claude Code.'));
 }
 
@@ -58,17 +58,28 @@ function publishHelp() {
 }
 
 function notifyHelp() {
-  return card('Notify Joe from Claude Code',
-    h('p', null, 'Developers can message you from inside Claude Code:'),
+  return card('Notify a PC from Claude Code',
+    h('p', null, 'Every PC has one command per PC, named after it: ', code('/notify-joe'), ', ', code('/notify-hany'), ', ', code('/notify-joe2'), ' and so on. The PCs page shows each PC\'s command. A new PC or a rename reaches every PC within a minute; Claude Code shows it after a restart.'),
     h('ul', null,
-      h('li', null, code('/notify-joe <message>'), ' sends it now.'),
-      h('li', null, code('/notify-joe when <condition>: <message>'), ' sends it once the condition is verifiably true (or when Claude stops), with a short status from Claude: done or not, and the result. The message after the colon is optional.')),
-    h('p', null, 'It uses a little of the account\'s usage, so it cannot run while that account is at its limit. The message can be 500 characters and the condition 200.'));
+      h('li', null, code('/notify-hany <message>'), ' sends it now.'),
+      h('li', null, code('/notify-hany when <condition>: <message>'), ' sends it once the condition is verifiably true (or when Claude stops), with a short status from Claude: done or not, and the result. The message after the colon is optional.'),
+      h('li', null, 'The message shows in the message window on Hany\'s PC ("Message from <sender>") and goes to the Telegram chat linked to Hany\'s PC. Hany can reply in the window; the reply pops up on the sender\'s PC.'),
+      h('li', null, 'To your own PC it only goes to Telegram. A PC with no linked chat still gets the window; the sender is told "no Telegram chat linked".'),
+      h('li', null, 'PCs on reporter 1.3.3 or older only have ', code('/notify-joe'), ', which goes to your Telegram chat as before.')),
+    h('p', null, 'It uses a little of the account\'s usage, so it cannot run while that account is at its limit. The message can be 500 characters and the condition 200. At most 20 per PC per hour.'));
 }
 
-function warningsHelp() {
-  return card('Warnings and how to clear them',
-    h('p', null, 'The Overview shows warnings when something looks wrong. Press the ✕ on a warning to hide it. It comes back if the problem happens again.'));
+function linkHelp() {
+  return card('Link a Telegram chat to a PC',
+    h('p', null, 'Each PC can have its own Telegram chat for its /notify messages. joe and joe2 already use your chat.'),
+    h('ol', null,
+      h('li', null, 'Open ', h('strong', null, 'PCs'), ', find the PC and press ', h('strong', null, 'Link Telegram'), ', then ', h('strong', null, 'Make a link code'), '.'),
+      h('li', null, 'On the phone that should get the messages, open the team bot in Telegram and press Start.'),
+      h('li', null, 'Send the bot the line shown, for example ', code('/link 482913'), '. The bot answers "Linked to PC Hany".')),
+    h('ul', null,
+      h('li', null, 'A code works once, for 15 minutes. Making a new one cancels the old one.'),
+      h('li', null, 'One chat can be linked to several PCs. Linking again replaces the chat; ', h('strong', null, 'Unlink'), ' removes it.'),
+      h('li', null, 'A linked chat that is not yours can only use /link and /help. It cannot message PCs, and after 5 wrong codes in an hour the bot ignores it for that hour.')));
 }
 
 function telegramHelp() {
@@ -78,8 +89,8 @@ function telegramHelp() {
       h('li', null, 'Reply to any alert about a PC (for example "💬 Walid replied ..."): your reply goes to that PC.'),
       h('li', null, code('/msg Walid please switch to AI-2'), ' sends to one PC (the name as on the PCs page, any letter case).'),
       h('li', null, code('/all stand-up in 5 minutes'), ' sends to every PC that can receive messages.'),
-      h('li', null, code('/pcs'), ' lists the PC names; ', code('/help'), ' shows these commands. Type ', code('/'), ' in the chat for the menu.'),
-      h('li', null, 'Only your chat is accepted, and Telegram must send the secret the monitor gave it. Never send passwords or sign-in codes.')));
+      h('li', null, code('/pcs'), ' lists the PC names; ', code('/link <code>'), ' links a PC to the chat; ', code('/help'), ' shows these commands. Type ', code('/'), ' in the chat for the menu.'),
+      h('li', null, 'Only your chat can message PCs, and Telegram must send the secret the monitor gave it. Never send passwords or sign-in codes.')));
 }
 
 function reportsHelp() {
@@ -109,5 +120,5 @@ function cardsHelp() {
 export function renderHelp(main) {
   stopPage();
   main.replaceChildren(h('h1', null, 'Help'),
-    cardsHelp(), installHelp(), updateHelp(), messagesHelp(), sessionTableHelp(), publishHelp(), notifyHelp(), telegramHelp(), reportsHelp(), warningsHelp(), removeHelp());
+    cardsHelp(), installHelp(), updateHelp(), messagesHelp(), sessionTableHelp(), publishHelp(), notifyHelp(), linkHelp(), telegramHelp(), reportsHelp(), warningsHelp(), removeHelp());
 }

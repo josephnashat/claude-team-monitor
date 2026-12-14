@@ -312,7 +312,10 @@ details > summary { cursor: pointer; font-weight: 700; color: var(--accent-text)
 .chiprow { display: flex; flex-wrap: wrap; gap: .4rem; }
 .pc-problems { margin: 0; padding-left: 1.1rem; font-size: .88rem; color: var(--muted); }
 .pc-actions { display: flex; gap: .5rem; flex-wrap: wrap; }
-.pc-actions button { flex: 1; min-height: 44px; }
+.pc-actions button { flex: 1 1 auto; min-height: 44px; white-space: nowrap; }
+.pc-panel { display: grid; gap: .6rem; padding: .9rem; border-radius: var(--r-md, 14px); background: var(--ground); }
+.pc-panel .pc-actions button { flex: 0 1 auto; }
+.link-steps { margin: 0; padding-left: 1.2rem; display: grid; gap: .25rem; }
 
 /* Setup: side menu + one area */
 .setup-layout { display: flex; flex-wrap: wrap; gap: 1.5rem; align-items: flex-start; }

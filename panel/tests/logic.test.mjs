@@ -1,7 +1,7 @@
 process.env.TZ = 'UTC';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, needsUpdate, latestReporterVersion, FALLBACK_REPORTER_VERSION , parseRoute, limitTone, resetText, ringDash, pickedHistory } from '../js/logic.js';
+import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, needsUpdate, latestReporterVersion, FALLBACK_REPORTER_VERSION , parseRoute, limitTone, resetText, ringDash, pickedHistory, commandName } from '../js/logic.js';
 
 const now = new Date('2026-12-08T12:00:00Z');
 const minAgo = (m) => new Date(now.getTime() - m * 60000).toISOString();
@@ -421,4 +421,11 @@ test('pickedHistory: only picked PCs, newest first, replies as their own items',
   assert.deepEqual(out.map((x) => [x.who, x.item.id, x.deviceId]), [['pc', 1, 'a'], ['joe', 1, 'a'], ['pc', 9, 'a']]);
   assert.equal(pickedHistory(messages, notes, new Set()).length, 0);
   assert.equal(pickedHistory(messages, notes, new Set(['a', 'b']))[0].item.id, 2);
+});
+
+test('commandName matches the server: lowercase, other characters become -, trimmed', () => {
+  assert.equal(commandName('Hany'), 'hany');
+  assert.equal(commandName("Joe's laptop 2"), 'joe-s-laptop-2');
+  assert.equal(commandName('  --Joe2!! '), 'joe2');
+  assert.equal(commandName('!!!'), '');
 });
