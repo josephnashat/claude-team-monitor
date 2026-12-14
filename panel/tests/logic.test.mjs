@@ -1,7 +1,7 @@
 process.env.TZ = 'UTC';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, needsUpdate, latestReporterVersion, FALLBACK_REPORTER_VERSION , parseRoute, limitTone, resetText, ringDash, pickedHistory, commandName } from '../js/logic.js';
+import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, needsUpdate, latestReporterVersion, FALLBACK_REPORTER_VERSION , parseRoute, limitTone, resetText, ringDash, pickedHistory, commandName, updateAction } from '../js/logic.js';
 
 const now = new Date('2026-12-08T12:00:00Z');
 const minAgo = (m) => new Date(now.getTime() - m * 60000).toISOString();
@@ -428,4 +428,13 @@ test('commandName matches the server: lowercase, other characters become -, trim
   assert.equal(commandName("Joe's laptop 2"), 'joe-s-laptop-2');
   assert.equal(commandName('  --Joe2!! '), 'joe2');
   assert.equal(commandName('!!!'), '');
+});
+
+test('updateAction: reload once for a new version, banner when busy or the reload did not help', () => {
+  assert.equal(updateAction('__BUILD__', 'abc', null, false), 'none'); // local copy, never stamped
+  assert.equal(updateAction('abc', 'abc', null, false), 'none');
+  assert.equal(updateAction('abc', null, null, false), 'none');
+  assert.equal(updateAction('abc', 'def', null, false), 'reload');
+  assert.equal(updateAction('abc', 'def', null, true), 'banner'); // typing: never throw text away
+  assert.equal(updateAction('abc', 'def', 'def', false), 'banner'); // already reloaded for def: no loop
 });

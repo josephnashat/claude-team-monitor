@@ -25,6 +25,9 @@ jobs:
       - uses: actions/configure-pages@v5
       # config.local.js is git-ignored (local testing only); an empty one avoids a 404 on Pages.
       - run: '[ -f panel/js/config.local.js ] || : > panel/js/config.local.js'
+      # A version in every file URL, so browsers load fresh files after each update (and version.json
+      # tells open dashboards to reload).
+      - run: bash tools/stamp-panel.sh panel "${GITHUB_SHA::12}"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: panel

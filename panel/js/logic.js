@@ -379,3 +379,12 @@ export function pickedHistory(messages, notifications, picked) {
 
 // The /notify-<name> command name for a PC, same rule as the server's command_name().
 export const commandName = (name) => String(name ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+
+// After a dashboard update: 'reload' the page, show a Reload 'banner' (while typing, or when a reload
+// for this version already happened and did not help), or 'none'. build is this page's version
+// ('__BUILD__' when it was not deployed), remote the published one, tried the version already reloaded for.
+export function updateAction(build, remote, tried, busy) {
+  if (!build || build.startsWith('__') || !remote || remote === build) return 'none';
+  if (busy || tried === remote) return 'banner';
+  return 'reload';
+}

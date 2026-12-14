@@ -374,3 +374,8 @@ h2 button { font-size: .85rem; }
 .help h2 { margin-top: 0; }
 .help { margin-bottom: 1rem; }
 .load-error { background: var(--surface); border-radius: var(--r-md); padding: 1rem 1.25rem; }
+
+/* "A new version of the dashboard is ready" bar, above the phone tab bar. */
+.update-bar { position: fixed; left: 50%; transform: translateX(-50%); bottom: 1rem; z-index: 50; display: flex; align-items: center; gap: .8rem;
+  background: var(--ink); color: #fff; padding: .6rem .6rem .6rem 1rem; border-radius: 999px; box-shadow: 0 6px 24px rgba(26, 24, 56, .35); max-width: calc(100% - 2rem); }
+@media (max-width: 800px) { .update-bar { bottom: calc(84px + env(safe-area-inset-bottom, 0px)); } }
