@@ -33,11 +33,12 @@ BeforeAll {
     # Starts notify.ps1 in a real child powershell (as Claude would) and, when -Reply is given,
     # answers its single request from a local listener with that JSON body.
     function script:Invoke-Notify {
-        param($H, [string]$Message, [string]$Condition, [string]$Reply, [hashtable]$Env = @{}, [string]$WorkDir, [int]$Port = 0)
+        param($H, [string]$Message, [string]$Condition, [string]$Reply, [hashtable]$Env = @{}, [string]$WorkDir, [int]$Port = 0, [string]$To)
         $psi = New-Object Diagnostics.ProcessStartInfo
         $psi.FileName = 'powershell.exe'
         $a = '-NoProfile -ExecutionPolicy Bypass -File ' + (ConvertTo-WinArg (Join-Path $script:reporter 'notify.ps1')) + ' -Message ' + (ConvertTo-WinArg $Message)
         if ($PSBoundParameters.ContainsKey('Condition')) { $a += ' -Condition ' + (ConvertTo-WinArg $Condition) }
+        if ($PSBoundParameters.ContainsKey('To')) { $a += ' -To ' + (ConvertTo-WinArg $To) }
         $psi.Arguments = $a
         $psi.UseShellExecute = $false
         $psi.RedirectStandardInput = $true
@@ -189,6 +190,33 @@ Describe 'notify.ps1' {
         $r = Invoke-Notify $h -Message $msg -Condition ('c' * 200) -Reply '"ok"' -Port $port
         $r.Req.Body.p_payload.text | Should -BeExactly $msg
         $r.Code | Should -Be 0
+    }
+    It 'sends no "to" without -To (the owner, as before)' {
+        $port = New-Port
+        $h = New-NotifyHome "http://127.0.0.1:$port"
+        $r = Invoke-Notify $h -Message 'hello' -Reply '"ok"' -Port $port
+        $r.Req.Body.p_payload.PSObject.Properties['to'] | Should -BeNullOrEmpty
+        $r.Code | Should -Be 0
+    }
+    It 'passes -To through as "to"' {
+        $port = New-Port
+        $h = New-NotifyHome "http://127.0.0.1:$port"
+        $r = Invoke-Notify $h -Message 'hello' -To '11111111-2222-3333-4444-555555555555' -Reply '"ok"' -Port $port
+        $r.Req.Body.p_payload.to | Should -BeExactly '11111111-2222-3333-4444-555555555555'
+        $r.Req.Body.p_payload.text | Should -BeExactly 'hello'
+        $r.Out | Should -BeExactly ("Notification sent." + [Environment]::NewLine)
+        $r.Code | Should -Be 0
+    }
+    It 'prints the line for <answer>' -ForEach @(
+        @{ answer = 'ok_no_chat'; line = 'Notification sent (no Telegram chat linked for that PC).'; code = 0 }
+        @{ answer = 'no_chat'; line = 'Notification not sent: no Telegram chat is linked to this PC.'; code = 1 }
+        @{ answer = 'unknown_pc'; line = 'Notification not sent: unknown_pc'; code = 1 }
+    ) {
+        $port = New-Port
+        $h = New-NotifyHome "http://127.0.0.1:$port"
+        $r = Invoke-Notify $h -Message 'hello' -To '11111111-2222-3333-4444-555555555555' -Reply ('"' + $answer + '"') -Port $port
+        $r.Out | Should -BeExactly ($line + [Environment]::NewLine)
+        $r.Code | Should -Be $code
     }
     It 'reports a missing config.json without sending' {
         $h = New-NotifyHome

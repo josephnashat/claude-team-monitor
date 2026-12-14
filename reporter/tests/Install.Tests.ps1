@@ -207,29 +207,23 @@ Describe 'install.ps1' {
         (Uninstall $e).Code | Should -Be 0
         (Read-Json $e.Settings).statusLine.command | Should -Be 'my.cmd'
     }
-    It 'copies notify.ps1 and writes the /notify-joe command with the reporter home path' {
+    It 'copies notify.ps1 and the /notify-<pc> template; writes no command file itself' {
         $e = New-Env
         (Install $e).Code | Should -Be 0
         Test-Path (Join-Path $e.Home 'notify.ps1') | Should -BeTrue
-        $md = Join-Path $e.Cfg 'commands\notify-joe.md'
-        Test-Path $md | Should -BeTrue
-        $bytes = [IO.File]::ReadAllBytes($md)
-        ($bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB) | Should -BeFalse
-        $t = [IO.File]::ReadAllText($md, [Text.Encoding]::UTF8)
-        $fwd = $e.Home -replace '\\', '/'
-        $t | Should -Match '^---\r?\ndescription: Notify Joe \(the monitor owner\) on Telegram and the dashboard, now or when a condition becomes true\r?\nargument-hint: \[when <condition>:\] \[<message>\]\r?\n---'
-        $t.Contains('powershell -NoProfile -ExecutionPolicy Bypass -File "' + $fwd + '/notify.ps1" -Message ') | Should -BeTrue
-        $t.Contains('$ARGUMENTS') | Should -BeTrue
-        $t.Contains('{{REPORTER_HOME}}') | Should -BeFalse
+        $tpl = Join-Path $e.Home 'commands\notify-pc.template.md'
+        Test-Path $tpl | Should -BeTrue
+        [IO.File]::ReadAllText($tpl, [Text.Encoding]::UTF8).Contains('{{PC_ID}}') | Should -BeTrue
+        Test-Path (Join-Path $e.Cfg 'commands\notify-joe.md') | Should -BeFalse
     }
-    It 'overwrites its own command file on re-install and keeps other commands' {
+    It 'leaves existing command files alone on re-install (the background check syncs them)' {
         $e = New-Env
         $cmds = Join-Path $e.Cfg 'commands'
         New-Item -ItemType Directory $cmds | Out-Null
         'mine' | Set-Content (Join-Path $cmds 'other.md')
         'stale' | Set-Content (Join-Path $cmds 'notify-joe.md')
         (Install $e).Code | Should -Be 0
-        (Get-Content (Join-Path $cmds 'notify-joe.md') -Raw) | Should -Match 'notify\.ps1'
+        (Get-Content (Join-Path $cmds 'notify-joe.md') -Raw).Trim() | Should -Be 'stale'
         (Get-Content (Join-Path $cmds 'other.md') -Raw).Trim() | Should -Be 'mine'
     }
     It 'fails in -Silent mode when a value is missing' {
@@ -257,7 +251,7 @@ Describe 'install.ps1 update mode' {
     It 'reuses the saved values when re-run with no values (a)' {
         $e = New-Env
         (Install $e).Code | Should -Be 0
-        Remove-Item (Join-Path $e.Cfg 'commands\notify-joe.md')
+        Remove-Item (Join-Path $e.Home 'notify.ps1')
         $r = Update $e @('-ConfigDir', ('"' + $e.Cfg + '"'))
         $r.Code | Should -Be 0
         $r.Out | Should -Match ([regex]::Escape('Update mode: reusing saved Supabase URL, anon key and device token from ' + (Join-Path $e.Home 'config.json')))
@@ -266,7 +260,7 @@ Describe 'install.ps1 update mode' {
         $c.supabase_url | Should -Be 'http://127.0.0.1:9'
         $c.anon_key | Should -Be 'anon'
         $c.device_token | Should -Be 'cam_tok'
-        Test-Path (Join-Path $e.Cfg 'commands\notify-joe.md') | Should -BeTrue
+        Test-Path (Join-Path $e.Home 'notify.ps1') | Should -BeTrue
     }
     It 'an explicit value wins per field (b)' {
         $e = New-Env
@@ -303,11 +297,11 @@ Describe 'install.ps1 update mode' {
         $e = New-Env
         $prof = New-Profile
         (Invoke-Installer 'install.ps1' $e.Home @('-SupabaseUrl', 'http://127.0.0.1:9', '-AnonKey', 'anon', '-DeviceToken', 'cam_tok', '-ConfigDir', ('"' + $e.Cfg + '"'), '-Silent', '-SkipTestCall') -Env @{ USERPROFILE = $prof }).Code | Should -Be 0
-        Remove-Item (Join-Path $e.Cfg 'commands\notify-joe.md')
+        Remove-Item (Join-Path $e.Cfg 'settings.json')
         $r = Update $e -Env @{ USERPROFILE = $prof }
         $r.Code | Should -Be 0
         Test-Path (Join-Path $prof '.claude') | Should -BeFalse
-        Test-Path (Join-Path $e.Cfg 'commands\notify-joe.md') | Should -BeTrue
+        Test-Path (Join-Path $e.Cfg 'settings.json') | Should -BeTrue
         @((Read-Json (Join-Path $e.Home 'config.json')).config_dirs.PSObject.Properties).Count | Should -Be 1
     }
     It 'keeps every saved folder, and without -ConfigDir stops when there are several (f)' {
@@ -389,19 +383,26 @@ Describe 'uninstall.ps1' {
         $now | Should -Be ($orig | ConvertFrom-Json | ConvertTo-Json -Depth 20 -Compress)
         Test-Path $e.Home | Should -BeFalse
     }
-    It 'removes the /notify-joe command of the folder being uninstalled only' {
+    It 'removes the generated /notify-<pc> commands of the folder being uninstalled only, never the user''s own' {
         $a = New-Env
         $b = [pscustomobject]@{ Home = $a.Home; Cfg = (Join-Path (Split-Path $a.Cfg) 'claude-b'); Settings = $null }
         New-Item -ItemType Directory $b.Cfg | Out-Null
         (Install $a).Code | Should -Be 0
         (Install $b).Code | Should -Be 0
+        $gen = "---`ndescription: x`n---`n<!-- generated by ClaudeMonitor -->`nbody`n"
+        foreach ($c in $a.Cfg, $b.Cfg) {
+            New-Item -ItemType Directory (Join-Path $c 'commands') -Force | Out-Null
+            [IO.File]::WriteAllText((Join-Path $c 'commands\notify-hany.md'), $gen)
+        }
         'mine' | Set-Content (Join-Path $a.Cfg 'commands\other.md')
+        'my own notify' | Set-Content (Join-Path $a.Cfg 'commands\notify-team.md')
         (Uninstall $a).Code | Should -Be 0
-        Test-Path (Join-Path $a.Cfg 'commands\notify-joe.md') | Should -BeFalse
+        Test-Path (Join-Path $a.Cfg 'commands\notify-hany.md') | Should -BeFalse
         Test-Path (Join-Path $a.Cfg 'commands\other.md') | Should -BeTrue
-        Test-Path (Join-Path $b.Cfg 'commands\notify-joe.md') | Should -BeTrue
+        Test-Path (Join-Path $a.Cfg 'commands\notify-team.md') | Should -BeTrue
+        Test-Path (Join-Path $b.Cfg 'commands\notify-hany.md') | Should -BeTrue
         (Uninstall $b).Code | Should -Be 0
-        Test-Path (Join-Path $b.Cfg 'commands\notify-joe.md') | Should -BeFalse
+        Test-Path (Join-Path $b.Cfg 'commands\notify-hany.md') | Should -BeFalse
     }
     It 'removes statusLine and hooks when there was no previous status line' {
         $e = New-Env

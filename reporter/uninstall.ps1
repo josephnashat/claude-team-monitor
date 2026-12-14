@@ -54,12 +54,8 @@ try {
         }
     }
 
-    # The /notify-joe command of this config folder.
-    $cmdFile = Join-Path (Join-Path $ConfigDir 'commands') 'notify-joe.md'
-    if (Test-Path -LiteralPath $cmdFile) {
-        Remove-Item -LiteralPath $cmdFile -Force
-        Write-Host "Removed $cmdFile."
-    }
+    # The /notify-<pc> commands the reporter wrote into this config folder (never the user's own).
+    foreach ($f in @(Remove-NotifyCommands -ConfigDir $ConfigDir -HomeFwd $homeFwd)) { Write-Host "Removed $f." }
 
     # Still installed into another normal config folder: keep the home (and the entries of the
     # folders the switch runner created under .claude-accounts), forget only this folder. When the

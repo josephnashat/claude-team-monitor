@@ -84,7 +84,8 @@ try {
     # Validate settings first so an invalid file aborts before anything is touched.
     $settings = Read-Settings $settingsPath
     $settingsBefore = $settings | ConvertTo-Json -Depth 20 -Compress
-    $template = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'commands\notify-joe.md'), [Text.Encoding]::UTF8)
+    $template = Join-Path $PSScriptRoot 'commands\notify-pc.template.md'
+    if (-not (Test-Path -LiteralPath $template -PathType Leaf)) { throw "Missing $template. Nothing was changed." }
 
     # 1. Copy scripts.
     New-Item -ItemType Directory -Path $reporterHome -Force | Out-Null
@@ -92,6 +93,9 @@ try {
         foreach ($f in 'ClaudeMonitor.psm1', 'statusline.ps1', 'hook.ps1', 'send.ps1', 'notify.ps1', 'uninstall.ps1', 'SettingsHelpers.ps1', 'switch.ps1', 'switch-launch.vbs', 'Switch.psm1', 'Messages.psm1', 'message-window.ps1', 'Update.psm1') {
             Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination (Join-Path $reporterHome $f) -Force
         }
+        # The template the background check builds the /notify-<pc> commands from.
+        New-Item -ItemType Directory -Path (Join-Path $reporterHome 'commands') -Force | Out-Null
+        Copy-Item -LiteralPath $template -Destination (Join-Path $reporterHome 'commands\notify-pc.template.md') -Force
     }
 
     # 2. Merge settings.json.
@@ -149,10 +153,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "icacls failed to restrict $cfgFile" }
     [IO.File]::WriteAllText($cfgFile, ($config | ConvertTo-Json -Depth 10), (New-Object Text.UTF8Encoding $false))
 
-    # 4. The /notify-joe custom command for this config folder (our own file: always overwritten).
-    $cmdDir = Join-Path $ConfigDir 'commands'
-    New-Item -ItemType Directory -Path $cmdDir -Force | Out-Null
-    [IO.File]::WriteAllText((Join-Path $cmdDir 'notify-joe.md'), $template.Replace('{{REPORTER_HOME}}', $homeFwd), (New-Object Text.UTF8Encoding $false))
+    # 4. The /notify-<pc> commands are written by the background check (next_switch lists the PCs);
+    # a notify-joe.md left by an older version is replaced there, not here.
 
     if (-not (Test-Path -LiteralPath $settingsPath) -or (($settings | ConvertTo-Json -Depth 20 -Compress) -ne $settingsBefore)) {
         Write-Settings $settingsPath $settings

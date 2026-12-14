@@ -747,13 +747,14 @@ function Invoke-SwitchPoll {
     # One run of the scheduled task: fetch this PC's answer. Switch and prompt requests are turned
     # off (logged, never run). Developer messages are written to local files and the message window
     # is started (no extra network call). Sign-ins are reported when the server asks (at most
-    # hourly). Then, when the server offers a reporter version Joe published, the approved
-    # self-update runs. Never throws.
+    # hourly). The /notify-<pc> command files follow the server's PC list. Then, when the server
+    # offers a reporter version Joe published, the approved self-update runs. Never throws.
     param(
         [scriptblock]$Call = { param($Rpc, $Body) Invoke-DeviceRpc -Rpc $Rpc -Body $Body },
         [datetime]$Now = (Get-Date),
         [scriptblock]$Run,
         [scriptblock]$StartMessage = { param($Id) Start-MessageWindow -Id $Id },
+        [scriptblock]$SyncCommands = { param($Targets) Sync-NotifyCommands -Targets $Targets },
         [scriptblock]$Update = { param($Offer, $Call) Invoke-ReporterUpdate -Offer $Offer -Call $Call -Folders (Get-NormalFolders) }
     )
     Remove-StalePromptFiles -Now $Now
@@ -766,7 +767,11 @@ function Invoke-SwitchPoll {
             Send-LoginReport -Call $Call -Run $Run -Now $Now
         }
         if (@(Get-Prop $r @('requests') | Where-Object { $null -ne $_ }).Count -gt 0) { Write-ReporterLog 'switch: turned off' }
-        Sync-Messages -Messages @(Get-Prop $r @('messages') | Where-Object { $null -ne $_ }) -Now $Now -Start $StartMessage
+        Sync-Messages -Messages @(Get-Prop $r @('messages') | Where-Object { $null -ne $_ }) -History @(Get-Prop $r @('history') | Where-Object { $null -ne $_ }) -Now $Now -Start $StartMessage
+        # The /notify-<pc> commands, only when the server sent the PC list (an empty list removes them).
+        if ($null -ne $r -and $null -ne $r.PSObject.Properties['targets'] -and $null -ne $r.targets) {
+            try { & $SyncCommands @($r.targets | Where-Object { $null -ne $_ }) } catch { try { Write-ReporterLog ('notify commands: ' + $_.Exception.GetType().Name) } catch { } }
+        }
         $offer = Get-Prop $r @('update')
         if ($null -ne $offer) { & $Update $offer $Call }
     } catch {

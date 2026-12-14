@@ -1,9 +1,12 @@
 param(
     [Parameter(Mandatory)][AllowEmptyString()][string]$Message,
-    [string]$Condition
+    [string]$Condition,
+    [string]$To
 )
-# /notify-joe: sends the developer's message to the owner (Telegram + dashboard) through the
-# notify() RPC, synchronously. Prints exactly one line; exit 0 when sent, 1 otherwise.
+# /notify-<pc>: sends the developer's message through the notify() RPC, synchronously. With -To
+# (a PC id) it goes to that PC (pop-up there + its linked Telegram chat; to this PC: Telegram
+# only); without it, to the owner (Telegram + dashboard), as before 1.4.0.
+# Prints exactly one line; exit 0 when sent, 1 otherwise.
 # The message and condition are never written to reporter.log (only the result is).
 $result = $null
 
@@ -37,6 +40,7 @@ try {
                 text      = $Message
                 condition = $(if ([string]::IsNullOrEmpty($Condition)) { $null } else { $Condition })
             }
+            if (-not [string]::IsNullOrWhiteSpace($To)) { $payload['to'] = $To.Trim() }
             $body = [ordered]@{ p_token = [string]$cfg.device_token; p_payload = $payload } | ConvertTo-Json -Depth 6 -Compress
             # Windows PowerShell 5.1 may default to TLS 1.0/1.1, which Supabase refuses.
             [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -57,6 +61,14 @@ $result = ([string]$result -replace '\s+', ' ').Trim()
 if ($result -eq 'ok') {
     Write-Output 'Notification sent.'
     exit 0
+}
+if ($result -eq 'ok_no_chat') {
+    Write-Output 'Notification sent (no Telegram chat linked for that PC).'
+    exit 0
+}
+if ($result -eq 'no_chat') {
+    Write-Output 'Notification not sent: no Telegram chat is linked to this PC.'
+    exit 1
 }
 Write-Output ('Notification not sent: ' + $result)
 exit 1
