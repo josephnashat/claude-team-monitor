@@ -87,8 +87,8 @@ function telegramHelp() {
     h('p', null, 'Write to the monitor bot in your Telegram chat. The text arrives on the PC as a message window, the same as from the Messages page. The bot answers "Sent to ..." or says why not.'),
     h('ul', null,
       h('li', null, 'Reply to any alert about a PC (for example "💬 Walid replied ..."): your reply goes to that PC.'),
-      h('li', null, code('/msg Walid please switch to AI-2'), ' sends to one PC (the name as on the PCs page, any letter case).'),
-      h('li', null, code('/all stand-up in 5 minutes'), ' sends to every PC that can receive messages.'),
+      h('li', null, 'Tap the ', code('/'), ' button in the chat: every PC has its own command (', code('/walid'), ', ', code('/joe2'), ' ...) and ', code('/all'), ' is every PC. Tap one, then type your message in the box that opens.'),
+      h('li', null, 'Or write it in one go: ', code('/walid please switch to AI-2'), ' or ', code('/all stand-up in 5 minutes'), '. New and renamed PCs appear in the menu by themselves.'),
       h('li', null, code('/pcs'), ' lists the PC names; ', code('/link <code>'), ' links a PC to the chat; ', code('/help'), ' shows these commands. Type ', code('/'), ' in the chat for the menu.'),
       h('li', null, 'Only your chat can message PCs, and Telegram must send the secret the monitor gave it. Never send passwords or sign-in codes.')));
 }
