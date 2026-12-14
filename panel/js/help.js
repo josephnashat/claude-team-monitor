@@ -90,7 +90,8 @@ function telegramHelp() {
       h('li', null, 'Tap the ', code('/'), ' button in the chat: every PC has its own command (', code('/walid'), ', ', code('/joe2'), ' ...) and ', code('/all'), ' is every PC. Tap one, then type your message in the box that opens.'),
       h('li', null, 'Or write it in one go: ', code('/walid please switch to AI-2'), ' or ', code('/all stand-up in 5 minutes'), '. New and renamed PCs appear in the menu by themselves.'),
       h('li', null, code('/pcs'), ' lists the PC names; ', code('/link <code>'), ' links a PC to the chat; ', code('/help'), ' shows these commands. Type ', code('/'), ' in the chat for the menu.'),
-      h('li', null, 'Only your chat can message PCs, and Telegram must send the secret the monitor gave it. Never send passwords or sign-in codes.')));
+      h('li', null, 'Developers: once their PC is linked (PCs page, Link Telegram), their chat also gets your messages to that PC and its own menu with every other PC. They answer you by replying to the message in Telegram, and message others the same way you do (at most 20 an hour, like ', code('/notify-<pc>'), ').'),
+      h('li', null, 'Only your chat can message every PC with /all, and Telegram must send the secret the monitor gave it. Never send passwords or sign-in codes.')));
 }
 
 function reportsHelp() {
