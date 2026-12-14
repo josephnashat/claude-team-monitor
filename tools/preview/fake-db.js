@@ -6,7 +6,7 @@ const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
 const PCS = ['Hany', 'Issac', 'joe', 'joe2', 'Magdy', 'Osama', 'Sameh', 'Walid'];
 const devices = PCS.map((name, i) => ({
-  id: id(100 + i), name, reporter_version: '1.3.3', revoked_at: null,
+  id: id(100 + i), name, reporter_version: '1.3.3', revoked_at: null, telegram_chat_id: ['joe', 'joe2'].includes(name) ? '1' : null,
   last_seen_at: iso(name === 'joe2' ? -720 : -(i + 1)), last_poll_at: iso(name === 'joe2' ? -720 : -1),
   warn_no_limits: false, created_at: iso(-20000),
 }));
@@ -39,6 +39,8 @@ for (const [i, a] of ACC.entries()) for (let k = 0; k < 6; k++) {
   limit_samples.push({ account_id: id(i + 1), at: iso(-300 + k * 60), seven_day_pct: Math.max(0, a[4] - (5 - k) * (a[4] > 80 ? 3 : 1)), five_hour_pct: a[5] });
 }
 const messages = [
+  { id: 20, device_id: dev('Hany'), from_device_id: dev('Osama'), kind: 'notify', text: 'Payment API is deployed to staging, please test the checkout.', created_at: iso(-50), seen_at: iso(-48), replied_at: iso(-45), reply: 'Testing now' },
+  { id: 21, device_id: dev('Osama'), from_device_id: dev('Hany'), kind: 'note', text: 'Testing now', created_at: iso(-45) },
   { id: 1, device_id: dev('Hany'), kind: 'task', text: 'Can you check the invoice rounding today?', created_at: iso(-230), seen_at: iso(-228), replied_at: iso(-227), reply: 'On it' },
   { id: 2, device_id: dev('Magdy'), kind: 'task', text: 'Standup moves to 11:00 tomorrow.', created_at: iso(-1500), seen_at: iso(-1490) },
   { id: 3, device_id: dev('Osama'), kind: 'task', text: 'Standup moves to 11:00 tomorrow.', created_at: iso(-1500), seen_at: iso(-1480), done_at: iso(-1470) },
@@ -57,6 +59,11 @@ const TABLES = {
 
 const days = (n, f) => Array.from({ length: n }, (_, i) => f(new Date(NOW - (n - 1 - i) * 86400000).toISOString().slice(0, 10), i));
 const RPC = {
+  create_link_code: () => '482913',
+  create_install_code: () => 'K7Q-29F-XM4',
+  create_device: () => 'cam_preview',
+  rename_device: () => null,
+  unlink_telegram: () => null,
   next_backup: () => [{ label: 'Backup 2', reason: 'free, lowest weekly use' }],
   overview_insights: () => ({
     tz: 'Africa/Cairo', limits_week: 3, limits_prev_week: 5, tokens_week: 18400000, cost_week: 61.2,

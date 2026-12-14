@@ -437,6 +437,39 @@ Describe 'Invoke-SwitchPoll' {
     It 'never throws when the call fails' {
         { Invoke-SwitchPoll -Call { param($Rpc, $Body) throw 'offline' } -Run $script:run -Now $script:now } | Should -Not -Throw
     }
+    It 'passes the server''s PC list to the command sync, an empty list too' {
+        $script:synced = New-Object Collections.Generic.List[object]
+        $sync = { param($Targets) $script:synced.Add(@($Targets)) }
+        $script:pollReply = [pscustomobject]@{ requests = @(); logins_due = $false; targets = @([pscustomobject]@{ id = '11111111-2222-3333-4444-555555555555'; name = 'Hany'; cmd = 'hany' }) }
+        Invoke-SwitchPoll -Call $script:pollCall -Run $script:run -Now $script:now -SyncCommands $sync
+        $script:synced.Count | Should -Be 1
+        @($script:synced[0]).Count | Should -Be 1
+        $script:synced[0][0].cmd | Should -Be 'hany'
+        $script:pollReply = '{"requests":[],"logins_due":false,"targets":[]}' | ConvertFrom-Json
+        Invoke-SwitchPoll -Call $script:pollCall -Run $script:run -Now $script:now -SyncCommands $sync
+        $script:synced.Count | Should -Be 2
+        @($script:synced[1]).Count | Should -Be 0
+    }
+    It 'does not touch the commands without a PC list, and a failing sync does not stop the poll' {
+        $script:synced = 0
+        Invoke-SwitchPoll -Call $script:pollCall -Run $script:run -Now $script:now -SyncCommands { param($Targets) $script:synced++ }
+        $script:synced | Should -Be 0
+        $script:pollReply = [pscustomobject]@{ requests = @(); logins_due = $false; targets = @(); update = [pscustomobject]@{ version = '9.9.9'; sha256 = ('a' * 64) } }
+        $script:updated = 0
+        { Invoke-SwitchPoll -Call $script:pollCall -Run $script:run -Now $script:now -SyncCommands { param($Targets) throw 'disk' } -Update { param($Offer, $Call) $script:updated++ } } | Should -Not -Throw
+        $script:updated | Should -Be 1
+    }
+    It 'writes history.json for the message window, without logging message text' {
+        $script:pollReply = [pscustomobject]@{ requests = @(); logins_due = $false
+            messages = @([pscustomobject]@{ id = 21; kind = 'notify'; text = 'now'; created_at = '2026-12-10T09:00:00Z'; from = 'Hany'; from_id = '11111111-2222-3333-4444-555555555555' })
+            history = @([pscustomobject]@{ id = 20; at = '2026-12-10T08:00:00Z'; mine = $true; from = 'Me'; from_id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'; to = 'Hany'; to_id = '11111111-2222-3333-4444-555555555555'; kind = 'notify'; text = 'history secret'; reply = 'reply secret'; replied_at = '2026-12-10T08:05:00Z' }) }
+        Invoke-SwitchPoll -Call $script:pollCall -Run $script:run -Now $script:now -StartMessage { param($Id) } -SyncCommands { param($Targets) }
+        $h = Get-Content -Raw -LiteralPath (Join-Path $env:CLAUDE_MONITOR_HOME 'state\messages\history.json') | ConvertFrom-Json
+        @($h).Count | Should -Be 1
+        $h[0].reply | Should -Be 'reply secret'
+        $log = Join-Path $env:CLAUDE_MONITOR_HOME 'reporter.log'
+        if (Test-Path $log) { Get-Content -Raw $log | Should -Not -Match 'secret' }
+    }
 }
 
 Describe 'stale prompt files' {

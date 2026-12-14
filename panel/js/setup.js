@@ -134,6 +134,10 @@ function installSection() {
 
 let issued = null; // plain token; held in memory only while this page is open
 
+// The one line for Add a PC step 2 (and, without a code, for reinstalling with the saved settings).
+export const BOOTSTRAP_URL = 'https://josephnashat.github.io/claude-team-monitor/install.ps1';
+const oneLine = (c) => `irm ${BOOTSTRAP_URL} | iex; Install-ClaudeMonitor -Code ${c}`;
+
 function installCommand(token) {
   return `powershell -ExecutionPolicy Bypass -File install.ps1 -SupabaseUrl ${SUPABASE_URL} -AnonKey ${SUPABASE_ANON_KEY} -DeviceToken ${token}`;
 }
@@ -380,7 +384,14 @@ function addPcArea() {
   let token = null;    // plain token, in memory only while this page is open
   let seenAt = null;
   let timer = null;
-  onStop(() => { clearInterval(timer); token = null; });
+  let code = null;     // one-time install code, { text, until }
+  onStop(() => { clearInterval(timer); token = null; code = null; });
+
+  async function newCode() {
+    const { data, error } = await db.rpc('create_install_code', { p_device: dev.id });
+    if (error) { status.className = 'error'; status.textContent = `Could not make an install code: ${error.message}`; code = null; return; }
+    code = { text: data, until: Date.now() + 30 * 60000 };
+  }
   const card = h('section', { class: 'card' });
   const status = h('small', { role: 'status' });
 
@@ -410,7 +421,7 @@ function addPcArea() {
       if (!ok) return;
       const r = await db.from('devices').select('id, name').eq('name', name).maybeSingle();
       dev = r.data || { id: null, name };
-      if (dev.id) watch();
+      if (dev.id) { await newCode(); watch(); }
       draw();
     } }, field('PC name', input('name', '', { required: true, placeholder: 'e.g. Karim', autocomplete: 'off' })),
     h('button', { type: 'submit' }, 'Create'), status);
@@ -421,12 +432,18 @@ function addPcArea() {
     const s2 = step(2, s2state, `On ${dev ? `${dev.name}'s` : 'the'} PC, run the install`,
       ...(s2state === 'now' ? [
         h('ol', { style: 'margin:0;padding-left:1.2rem;display:grid;gap:.3rem' },
-          h('li', null, 'Download ', h('a', { href: ZIP_URL, target: '_blank', rel: 'noopener' }, 'the reporter ZIP'), ' and unzip it.'),
-          h('li', null, 'Open the unzipped folder, then its ', h('strong', null, 'reporter'), ' folder. Click the address bar, type ', h('strong', null, 'powershell'), ' and press Enter. Not "Run as administrator".'),
-          h('li', null, 'Paste this command and press Enter. It ends with "Test call result: ok".')),
-        token ? cmdBox(installCommand(token), 'Install command')
-          : h('p', { class: 'error' }, 'The install command was shown once and is gone. Revoke this PC in Setup › PCs and add it again.'),
-        h('small', null, 'The command holds this PC\'s secret token. Send it to the developer privately, never in a group chat. It is shown only on this page, once.'),
+          h('li', null, 'On that PC, open the Start menu, type ', h('strong', null, 'powershell'), ' and press Enter. A normal window, not "Run as administrator".'),
+          h('li', null, 'Paste this one line and press Enter. It downloads the reporter, checks it and installs it. It ends with "Test call result: ok".')),
+        code && code.until > Date.now() ? cmdBox(oneLine(code.text), 'Install line')
+          : h('p', { class: 'error' }, 'No valid install code. Press "New code".'),
+        h('small', null, 'The code works once, for 30 minutes, and is not the PC\'s secret token. Still, send it only to that developer.'),
+        h('div', { class: 'pc-actions' }, h('button', { type: 'button', class: 'ghost', onclick: async () => { await newCode(); draw(); } }, 'New code')),
+        token ? h('details', null, h('summary', null, 'Install from the ZIP instead'),
+          h('ol', { style: 'margin:.5rem 0;padding-left:1.2rem;display:grid;gap:.3rem' },
+            h('li', null, 'Download ', h('a', { href: ZIP_URL, target: '_blank', rel: 'noopener' }, 'the reporter ZIP'), ' and unzip it.'),
+            h('li', null, 'Open its ', h('strong', null, 'reporter'), ' folder, click the address bar, type ', h('strong', null, 'powershell'), ' and press Enter.'),
+            h('li', null, 'Paste this command. It holds the PC\'s secret token: send it privately, never in a group chat.')),
+          cmdBox(installCommand(token), 'Install command')) : null,
       ] : s2state === 'done' ? [h('p', { class: 'muted' }, 'Installed.')] : [h('p', { class: 'muted' }, 'Comes after step 1.')]));
     const s3state = seenAt ? 'done' : '';
     const s3 = step(3, s3state, 'Wait for the first report',
@@ -436,7 +453,7 @@ function addPcArea() {
       h('h2', null, 'Add a PC'),
       h('p', { class: 'muted', style: 'margin-top:-.4rem' }, 'Three steps, about two minutes. You need the PC in front of you, or someone sitting at it.'),
       h('ol', { class: 'steps' }, s1, s2, s3),
-      seenAt || dev ? h('button', { type: 'button', class: 'ghost', onclick: () => { clearInterval(timer); dev = null; token = null; seenAt = null; draw(); } }, 'Add another PC') : null,
+      seenAt || dev ? h('button', { type: 'button', class: 'ghost', onclick: () => { clearInterval(timer); dev = null; token = null; seenAt = null; code = null; draw(); } }, 'Add another PC') : null,
     ].filter(Boolean));
   }
   draw();

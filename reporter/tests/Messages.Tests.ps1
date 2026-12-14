@@ -212,5 +212,111 @@ Describe 'message replies' {
         Get-MessageKindLabel -Kind 'task' | Should -Be 'Task'
         Get-MessageKindLabel -Kind 'switch' | Should -Be 'Switch account'
         Get-MessageKindLabel -Kind 'note' | Should -Be 'Note'
+        Get-MessageKindLabel -Kind 'notify' | Should -Be 'Message'
+    }
+}
+
+Describe 'messages from other PCs and the conversation' {
+    BeforeAll {
+        $script:me = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+        $script:hany = '11111111-2222-3333-4444-555555555555'
+        $script:osama = '99999999-8888-7777-6666-555555555555'
+        function script:New-Hist {
+            param($Id, [bool]$Mine = $false, $From = $null, $FromId = $null, $To = 'Me', $ToId = $script:me, $Kind = 'task', $Text = 't', $Reply = $null)
+            [pscustomobject]@{ id = $Id; at = '2026-12-10T08:00:00Z'; mine = $Mine; from = $From; from_id = $FromId; to = $To; to_id = $ToId; kind = $Kind; text = $Text; reply = $Reply; replied_at = $null }
+        }
+        $script:hist = @(
+            (New-Hist 1 -Text 'from joe'),
+            (New-Hist 2 -Mine $true -From 'Me' -FromId $script:me -To 'Hany' -ToId $script:hany -Kind 'notify' -Text 'to hany' -Reply 'hany says ok'),
+            (New-Hist 3 -From 'Hany' -FromId $script:hany -Kind 'note' -Text 'hany says ok'),
+            (New-Hist 4 -From 'Osama' -FromId $script:osama -Kind 'notify' -Text 'from osama'),
+            (New-Hist 5 -From 'Hany' -FromId $script:hany -Kind 'notify' -Text 'from hany'),
+            (New-Hist 6 -Mine $true -From 'Me' -FromId $script:me -To 'Osama' -ToId $script:osama -Kind 'notify' -Text 'to osama'))
+    }
+    BeforeEach {
+        $env:CLAUDE_MONITOR_HOME = Join-Path $TestDrive ('home-' + [guid]::NewGuid().ToString('N'))
+        $script:dir = Get-MessageDir
+    }
+    It 'accepts kind notify and keeps from / from_id' {
+        $m = [pscustomobject]@{ id = 8; kind = 'notify'; text = 'build done'; created_at = '2026-12-10T09:00:00Z'; from = 'Hany'; from_id = $script:hany }
+        Invoke-Sync @($m)
+        $r = Read-MessageFile -Id 8
+        $r.kind | Should -Be 'notify'
+        $r.from | Should -Be 'Hany'
+        $r.from_id | Should -Be $script:hany
+        ($script:started -join ',') | Should -Be '8'
+    }
+    It 'treats a sender without a valid id as Joe' {
+        $m = [pscustomobject]@{ id = 8; kind = 'task'; text = 'x'; from = 'Hany'; from_id = 'not-a-guid' }
+        Invoke-Sync @($m)
+        $r = Read-MessageFile -Id 8
+        $r.from | Should -BeNullOrEmpty
+        Get-MessageHeader $r | Should -Be 'Message from Joe'
+    }
+    It 'headers: Joe, a PC message, and a reply coming back from a PC (OK only)' {
+        Get-MessageHeader ([ordered]@{ kind = 'task'; from = $null }) | Should -Be 'Message from Joe'
+        Get-MessageHeader ([ordered]@{ kind = 'notify'; from = 'Hany' }) | Should -Be 'Message from Hany'
+        Get-MessageHeader ([ordered]@{ kind = 'note'; from = 'Hany' }) | Should -Be 'Reply from Hany'
+        Test-MessageAcknowledgeOnly ([ordered]@{ kind = 'note'; from = 'Hany' }) | Should -BeTrue
+        Test-MessageAcknowledgeOnly ([ordered]@{ kind = 'note'; from = $null }) | Should -BeFalse
+        Test-MessageAcknowledgeOnly ([ordered]@{ kind = 'notify'; from = 'Hany' }) | Should -BeFalse
+    }
+    It 'Joe''s thread holds only Joe''s earlier messages' {
+        $t = @(Get-MessageThread -Message ([ordered]@{ id = 50; from_id = $null }) -History $script:hist)
+        @($t | ForEach-Object { $_.id }) | Should -Be @(1)
+    }
+    It 'a PC thread holds what that PC sent here and what this PC sent there, oldest first, a reply shown once' {
+        $t = @(Get-MessageThread -Message ([ordered]@{ id = 50; from_id = $script:hany }) -History $script:hist)
+        @($t | ForEach-Object { $_.id }) | Should -Be @(2, 5)
+        $t = @(Get-MessageThread -Message ([ordered]@{ id = 50; from_id = $script:osama }) -History $script:hist)
+        @($t | ForEach-Object { $_.id }) | Should -Be @(4, 6)
+    }
+    It 'leaves the message itself out, and an empty history gives nothing' {
+        @(Get-MessageThread -Message ([ordered]@{ id = 5; from_id = $script:hany }) -History $script:hist | ForEach-Object { $_.id }) | Should -Be @(2)
+        @(Get-MessageThread -Message ([ordered]@{ id = 5; from_id = $script:hany }) -History @()).Count | Should -Be 0
+        Format-MessageThread -Items @() | Should -Be ''
+    }
+    It 'formats who, text and the reply as plain text' {
+        $txt = Format-MessageThread -Items @($script:hist[1], $script:hist[4])
+        $lines = $txt -split "`r`n"
+        $lines[0] | Should -Match '^You to Hany - .+:$'
+        $lines[1] | Should -Be 'to hany'
+        $lines[2] | Should -Match '^  > Hany replied: hany says ok$'
+        $lines[4] | Should -Match '^Hany - .+:$'
+        $lines[5] | Should -Be 'from hany'
+        (Format-MessageThread -Items @($script:hist[0])) | Should -Match '^Joe - '
+        $mine = New-Hist 9 -Text 'q' -Reply 'my answer'
+        (Format-MessageThread -Items @($mine)) | Should -Match '  > You replied: my answer$'
+    }
+    It 'writes history.json with the open messages, only when it changed, and removes it with them' {
+        $m = [pscustomobject]@{ id = 8; kind = 'notify'; text = 'x'; from = 'Hany'; from_id = $script:hany }
+        $script:started = New-Object Collections.Generic.List[object]
+        Sync-Messages -Messages @($m) -History $script:hist -Now $script:now -Start { } -IsRunning { $true }
+        $file = Join-Path $script:dir 'history.json'
+        @(Read-MessageHistory).Count | Should -Be 6
+        (Read-MessageHistory)[1].reply | Should -Be 'hany says ok'
+        $old = [datetime]'2020-01-01'
+        (Get-Item $file).LastWriteTime = $old
+        Sync-Messages -Messages @($m) -History $script:hist -Now $script:now -Start { } -IsRunning { $true }
+        (Get-Item $file).LastWriteTime | Should -Be $old
+        Sync-Messages -Messages @($m) -History @($script:hist[0]) -Now $script:now -Start { } -IsRunning { $true }
+        @(Read-MessageHistory).Count | Should -Be 1
+        Sync-Messages -Messages @() -Now $script:now -Start { } -IsRunning { $true }
+        Test-Path $file | Should -BeFalse
+    }
+    It 'shows line breaks of any kind as Windows line breaks' {
+        $txt = Format-MessageThread -Items @((New-Hist 1 -Text "a`nb" -Reply "c`nd"))
+        $txt.Contains("a`r`nb") | Should -BeTrue
+        $txt.Contains("c`r`nd") | Should -BeTrue
+    }
+    It 'message-window.ps1 parses (the window itself is never opened in tests)' {
+        $errors = $null
+        [void][Management.Automation.Language.Parser]::ParseFile((Join-Path $script:reporter 'message-window.ps1'), [ref]$null, [ref]$errors)
+        @($errors).Count | Should -Be 0
+    }
+    It 'drops broken history items' {
+        $m = [pscustomobject]@{ id = 8; kind = 'task'; text = 'x' }
+        Sync-Messages -Messages @($m) -History @([pscustomobject]@{ id = 'x'; text = 'a' }, [pscustomobject]@{ id = 3; text = 42 }, (New-Hist 4 -Text 'fine')) -Now $script:now -Start { } -IsRunning { $true }
+        @(Read-MessageHistory | ForEach-Object { $_.id }) | Should -Be @(4)
     }
 }
