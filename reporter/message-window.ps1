@@ -1,6 +1,8 @@
 param([Parameter(Mandatory)][long]$Id)
-# The window for one message from Joe. Started by the poll (Sync-Messages) only while a message is
-# open; it exits when the message is answered, hidden with Later or cancelled. A thin UI over the
+# The window for one message from Joe or from another PC (/notify-<pc>). Started by the poll
+# (Sync-Messages) only while a message is open. Above the message it shows the recent conversation
+# with the same sender (history.json, read-only). After Send reply it stays open, showing the reply,
+# until the developer closes it; Done, OK, Later and Close close it. A thin UI over the
 # Messages.psm1 / Switch.psm1 functions. Network use: one message_seen when shown and one
 # message_reply per Send/Done click; the 5-second timer only checks the local file. Message and
 # reply text are never logged. Nothing here runs claude, except Prepare switch (claude auth status).
@@ -29,9 +31,16 @@ try {
     }
 
     $isSwitch = ($msg.kind -ceq 'switch' -and $msg.session_id -and $msg.email -and $msg.label)
-    $height = if ($isSwitch) { 700 } else { 480 }
+    $ackOnly = Test-MessageAcknowledgeOnly $msg
+    $sender = if ($msg.from) { [string]$msg.from } else { 'Joe' }
+    $header = Get-MessageHeader $msg
+    $threadText = ''
+    try { $threadText = Format-MessageThread -Items (Get-MessageThread -Message $msg -History (Read-MessageHistory)) } catch { $threadText = '' }
+    $threadH = if ($threadText) { 150 } else { 0 }
+    $height = if ($ackOnly) { 300 } elseif ($isSwitch) { 700 } else { 480 }
+    $height += $threadH
     $form = New-Object Windows.Forms.Form
-    $form.Text = 'Message from Joe'
+    $form.Text = $header
     $form.ClientSize = New-Object Drawing.Size(460, $height)
     $form.StartPosition = 'CenterScreen'
     $form.TopMost = $true
@@ -44,6 +53,7 @@ try {
     function New-Label {
         param([string]$Text, [int]$Y, [int]$H = 20, [bool]$Bold = $false)
         $l = New-Object Windows.Forms.Label
+        $l.UseMnemonic = $false   # an & in a PC name is shown as it is
         $l.Text = $Text
         $l.Location = New-Object Drawing.Point(12, $Y)
         $l.Size = New-Object Drawing.Size(436, $H)
@@ -56,18 +66,33 @@ try {
     if ($msg.created_at) {
         try { $when = ' - ' + [datetime]::Parse([string]$msg.created_at, $null, [Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime().ToString('yyyy-MM-dd HH:mm') } catch { $when = '' }
     }
-    $null = New-Label -Text ((Get-MessageKindLabel -Kind $msg.kind) + $when) -Y 10 -Bold $true
+    $y = 10
+    if ($threadText) {
+        # Earlier messages with the same sender, oldest first. A TextBox: the text is never parsed.
+        $null = New-Label -Text 'Earlier in this conversation:' -Y $y
+        $thread = New-Object Windows.Forms.TextBox
+        $thread.Multiline = $true
+        $thread.ReadOnly = $true
+        $thread.ScrollBars = 'Vertical'
+        $thread.Location = New-Object Drawing.Point(12, ($y + 22))
+        $thread.Size = New-Object Drawing.Size(436, 118)
+        $thread.Text = $threadText
+        $form.Controls.Add($thread)
+        $y += $threadH
+    }
+    $kindLabel = if ($msg.from) { $header } else { Get-MessageKindLabel -Kind $msg.kind }
+    $null = New-Label -Text ($kindLabel + $when) -Y $y -Bold $true
 
     $body = New-Object Windows.Forms.TextBox
     $body.Multiline = $true
     $body.ReadOnly = $true
     $body.ScrollBars = 'Vertical'
-    $body.Location = New-Object Drawing.Point(12, 34)
+    $body.Location = New-Object Drawing.Point(12, ($y + 24))
     $body.Size = New-Object Drawing.Size(436, 130)
-    $body.Text = [string]$msg.text
+    $body.Text = [string]$msg.text -replace '\r?\n', "`r`n"
     $form.Controls.Add($body)
 
-    $y = 172
+    $y += 162
     $status = $null
     $btnPrepare = $null
     if ($isSwitch) {
@@ -86,99 +111,145 @@ try {
         $y += 38
     }
 
-    # Quick replies: one click sends a ready-made answer (the window then closes like Send reply).
-    # Narrow label: a full-width label sits on top of the buttons and hides their text.
-    $quickLabel = New-Label -Text 'Quick reply:' -Y ($y + 6)
-    $quickLabel.Width = 76
     $quick = @()
-    $x = 90
-    foreach ($q in @('On it', 'Need help', "Can't now")) {
-        $qb = New-Object Windows.Forms.Button
-        $qb.Text = $q
-        $qb.Location = New-Object Drawing.Point($x, $y)
-        $qb.Size = New-Object Drawing.Size(110, 28)
-        $form.Controls.Add($qb)
-        $quick += $qb
-        $x += 118
+    $reply = $null
+    $btnSend = $null
+    $btnDone = $null
+    if (-not $ackOnly) {
+        # Quick replies: one click sends a ready-made answer (the window stays open like Send reply).
+        # Narrow label: a full-width label sits on top of the buttons and hides their text.
+        $quickLabel = New-Label -Text 'Quick reply:' -Y ($y + 6)
+        $quickLabel.Width = 76
+        $x = 90
+        foreach ($q in @('On it', 'Need help', "Can't now")) {
+            $qb = New-Object Windows.Forms.Button
+            $qb.Text = $q
+            $qb.Location = New-Object Drawing.Point($x, $y)
+            $qb.Size = New-Object Drawing.Size(110, 28)
+            $form.Controls.Add($qb)
+            $quick += $qb
+            $x += 118
+        }
+        $y += 40
+
+        $null = New-Label -Text 'Your reply (optional):' -Y $y
+        $y += 22
+        $reply = New-Object Windows.Forms.TextBox
+        $reply.Multiline = $true
+        $reply.MaxLength = 1000
+        $reply.ScrollBars = 'Vertical'
+        $reply.AcceptsReturn = $true
+        $reply.Location = New-Object Drawing.Point(12, $y)
+        $reply.Size = New-Object Drawing.Size(436, 90)
+        $form.Controls.Add($reply)
+        $y += 98
+
+        $null = New-Label -Text 'Never type a password or sign-in code here.' -Y $y
+        $y += 24
+        $status = New-Label -Text '' -Y $y -H 36
+        $status.ForeColor = [Drawing.Color]::DarkBlue
+        $y += 40
+
+        $btnSend = New-Object Windows.Forms.Button
+        $btnSend.Text = 'Send reply'
+        $btnSend.Location = New-Object Drawing.Point(12, $y)
+        $btnSend.Size = New-Object Drawing.Size(110, 30)
+        $btnSend.Enabled = $false
+        $form.Controls.Add($btnSend)
+        $btnDone = New-Object Windows.Forms.Button
+        $btnDone.Text = 'Done'
+        $btnDone.Location = New-Object Drawing.Point(130, $y)
+        $btnDone.Size = New-Object Drawing.Size(110, 30)
+        $form.Controls.Add($btnDone)
+        $btnLater = New-Object Windows.Forms.Button
+        $btnLater.Text = 'Later'
+        $btnLater.Location = New-Object Drawing.Point(338, $y)
+        $btnLater.Size = New-Object Drawing.Size(110, 30)
+        $form.Controls.Add($btnLater)
+
+    } else {
+        $status = New-Label -Text '' -Y $y -H 36
+        $status.ForeColor = [Drawing.Color]::DarkBlue
+        $y += 40
+        $btnDone = New-Object Windows.Forms.Button
+        $btnDone.Text = 'OK'
+        $btnDone.Location = New-Object Drawing.Point(12, $y)
+        $btnDone.Size = New-Object Drawing.Size(110, 30)
+        $form.Controls.Add($btnDone)
+        $btnLater = New-Object Windows.Forms.Button
+        $btnLater.Text = 'Later'
+        $btnLater.Location = New-Object Drawing.Point(338, $y)
+        $btnLater.Size = New-Object Drawing.Size(110, 30)
+        $form.Controls.Add($btnLater)
     }
-    $y += 40
 
-    $null = New-Label -Text 'Your reply (optional):' -Y $y
-    $y += 22
-    $reply = New-Object Windows.Forms.TextBox
-    $reply.Multiline = $true
-    $reply.MaxLength = 1000
-    $reply.ScrollBars = 'Vertical'
-    $reply.AcceptsReturn = $true
-    $reply.Location = New-Object Drawing.Point(12, $y)
-    $reply.Size = New-Object Drawing.Size(436, 90)
-    $form.Controls.Add($reply)
-    $y += 98
-
-    $null = New-Label -Text 'Never type a password or sign-in code here.' -Y $y
-    $y += 24
-    $status = New-Label -Text '' -Y $y -H 36
-    $status.ForeColor = [Drawing.Color]::DarkBlue
-    $y += 40
-
-    $btnSend = New-Object Windows.Forms.Button
-    $btnSend.Text = 'Send reply'
-    $btnSend.Location = New-Object Drawing.Point(12, $y)
-    $btnSend.Size = New-Object Drawing.Size(110, 30)
-    $btnSend.Enabled = $false
-    $form.Controls.Add($btnSend)
-    $btnDone = New-Object Windows.Forms.Button
-    $btnDone.Text = 'Done'
-    $btnDone.Location = New-Object Drawing.Point(130, $y)
-    $btnDone.Size = New-Object Drawing.Size(110, 30)
-    $form.Controls.Add($btnDone)
-    $btnLater = New-Object Windows.Forms.Button
-    $btnLater.Text = 'Later'
-    $btnLater.Location = New-Object Drawing.Point(338, $y)
-    $btnLater.Size = New-Object Drawing.Size(110, 30)
-    $form.Controls.Add($btnLater)
-
-    $state = @{ closing = $false }
+    # closing: a button closes (or will close) the window, so X must not act as Later.
+    # answered: the reply was sent; the message is closed on the server but the window stays open.
+    $state = @{ closing = $false; answered = $false }
+    $disableAll = {
+        foreach ($b in @($btnSend, $btnDone, $btnLater, $btnPrepare) + @($quick)) { if ($b) { $b.Enabled = $false } }
+    }.GetNewClosure()
     # Shows a final line, then closes the window after 5 seconds.
     $closeSoon = {
         param([string]$Text)
         $state.closing = $true
         $status.Text = $Text
-        $btnSend.Enabled = $false; $btnDone.Enabled = $false; $btnLater.Enabled = $false
-        foreach ($qb in $quick) { $qb.Enabled = $false }
-        if ($btnPrepare) { $btnPrepare.Enabled = $false }
+        & $disableAll
         $t = New-Object Windows.Forms.Timer
         $t.Interval = 5000
         $t.Add_Tick({ $t.Stop(); $form.Close() }.GetNewClosure())
         $t.Start()
     }.GetNewClosure()
+    # After Send reply: show the reply under the message, lock the reply box, keep only Close.
+    $showAnswered = {
+        param([string]$Text)
+        $state.closing = $true
+        $state.answered = $true
+        & $disableAll
+        $stamp = (Get-Date).ToString('HH:mm')
+        $body.Text = ([string]$msg.text -replace '\r?\n', "`r`n") + "`r`n`r`n> You replied (" + $stamp + '): ' + ($Text.Trim() -replace '\r?\n', "`r`n")
+        $body.SelectionStart = $body.Text.Length
+        $body.ScrollToCaret()
+        if ($reply) { $reply.Text = ''; $reply.ReadOnly = $true; $reply.Enabled = $false }
+        $status.Text = 'Reply sent to ' + $sender + '. You can close this window.'
+        $btnLater.Text = 'Close'
+        $btnLater.Enabled = $true
+        $form.AcceptButton = $btnLater
+    }.GetNewClosure()
 
-    $reply.Add_TextChanged({ $btnSend.Enabled = (-not $state.closing) -and ($reply.Text.Trim().Length -gt 0) }.GetNewClosure())
+    if ($reply) {
+        $reply.Add_TextChanged({ $btnSend.Enabled = (-not $state.closing) -and ($reply.Text.Trim().Length -gt 0) }.GetNewClosure())
+    }
 
     $submit = {
         param([bool]$Done, [string]$Text)
         if ($state.closing) { return }
         $form.Cursor = [Windows.Forms.Cursors]::WaitCursor
-        $btnSend.Enabled = $false; $btnDone.Enabled = $false
-        foreach ($qb in $quick) { $qb.Enabled = $false }
+        & $disableAll
         try { $r = Send-MessageReply -Id $Id -Reply $Text -Done $Done } catch { $r = 'error' }
         $form.Cursor = [Windows.Forms.Cursors]::Default
-        if ($r -eq 'ok') { $state.closing = $true; $form.Close(); return }
-        if ($r -eq 'closed') { & $closeSoon 'Joe closed this message.'; return }
+        if ($r -eq 'ok') {
+            # Done (or OK) closes; a sent reply stays on screen until the developer closes it.
+            if ($Done -or $Text.Trim().Length -eq 0) { $state.closing = $true; $form.Close(); return }
+            & $showAnswered $Text
+            return
+        }
+        if ($r -eq 'closed') { & $closeSoon ($sender + ' closed this message.'); return }
         $status.Text = 'Not sent - try again.'
-        $btnDone.Enabled = $true
-        foreach ($qb in $quick) { $qb.Enabled = $true }
-        $btnSend.Enabled = ($reply.Text.Trim().Length -gt 0)
+        foreach ($b in @($btnDone, $btnLater) + @($quick)) { if ($b) { $b.Enabled = $true } }
+        if ($btnPrepare) { $btnPrepare.Enabled = $true }
+        if ($btnSend) { $btnSend.Enabled = ($reply.Text.Trim().Length -gt 0) }
     }.GetNewClosure()
-    $btnSend.Add_Click({ & $submit $false $reply.Text }.GetNewClosure())
-    $btnDone.Add_Click({ & $submit $true $reply.Text }.GetNewClosure())
+    if ($btnSend) { $btnSend.Add_Click({ & $submit $false $reply.Text }.GetNewClosure()) }
+    $btnDone.Add_Click({ & $submit $true $(if ($reply) { $reply.Text } else { '' }) }.GetNewClosure())
     foreach ($qb in $quick) {
         $qText = $qb.Text
         $qb.Add_Click({ & $submit $false $qText }.GetNewClosure())
     }
 
     $btnLater.Add_Click({
-        try { Save-MessageLater -Id $Id -Now ([datetime]::UtcNow) } catch { }
+        # After a reply this button is Close: the message is already closed, nothing to hide.
+        if (-not $state.answered) { try { Save-MessageLater -Id $Id -Now ([datetime]::UtcNow) } catch { } }
         $state.closing = $true
         $form.Close()
     }.GetNewClosure())
@@ -202,19 +273,20 @@ try {
         }.GetNewClosure())
     }
 
-    # Joe cancelled the message: the poll deleted the local file. Local check only, no network.
+    # The sender cancelled the message: the poll deleted the local file. Local check only, no
+    # network. Not after a reply (Send-MessageReply removed the file itself).
     $watch = New-Object Windows.Forms.Timer
     $watch.Interval = 5000
     $watch.Add_Tick({
         if ($state.closing) { return }
         if (-not (Test-Path -LiteralPath (Join-Path (Get-MessageDir) ('{0}.json' -f $Id)) -PathType Leaf)) {
             $watch.Stop()
-            & $closeSoon 'Joe cancelled this message.'
+            & $closeSoon ($sender + ' cancelled this message.')
         }
     }.GetNewClosure())
     $watch.Start()
 
-    # X behaves like Later (buttons set $state.closing first, so they are not affected).
+    # X behaves like Later (buttons and a sent reply set $state.closing first, so they are not affected).
     $form.Add_FormClosing({
         param($s, $e)
         $null = Save-MessageLaterOnClose -Id $Id -Closing ([bool]$state.closing) -CloseReason ([string]$e.CloseReason) -Now ([datetime]::UtcNow)
@@ -223,7 +295,7 @@ try {
     $form.Add_Shown({
         # SW_SHOWNOACTIVATE (4): visible and on top (TopMost) without taking the keyboard focus.
         try { $null = [ClaudeMonitorUi.Native]::ShowWindow($form.Handle, 4) } catch { }
-        Show-SwitchToast -Title 'Message from Joe' -Body 'A message window is open on your screen.'
+        Show-SwitchToast -Title $header -Body 'A message window is open on your screen.'
         try { $null = Send-MessageSeen -Id $Id } catch { }
     }.GetNewClosure())
 
