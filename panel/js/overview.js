@@ -194,7 +194,7 @@ export function limitRings(weekly, session, label) {
 }
 
 // Percent shown on the card, or null once the window has reset since the last report.
-const livePct = (pct, resetsAt, now) => (pct == null || (resetsAt && new Date(resetsAt) < now) ? null : Number(pct));
+export const livePct = (pct, resetsAt, now) => (pct == null || (resetsAt && new Date(resetsAt) < now) ? null : Number(pct));
 
 // "resets Wed 15:38" and "in 2 days" as two pieces that each stay on one line.
 function resetLine(resetsAt, pct, now) {
@@ -231,7 +231,7 @@ function whoText(r, now) {
   const pc = r.dev?.name || s?.computer;
   const project = s?.project || a.current_project;
   if (a.state === 'free') return `Free ${a.state_since ? `since ${ago(a.state_since, now)}` : ''}`.trim();
-  if (a.state === 'possibly_free') return `Last used${pc ? ` by ${pc}` : ''} ${ago(r.lastSeen || a.state_since, now)}`;
+  if (a.state === 'possibly_free') return `Last used${pc ? ` by ${pc}` : ''} ${(r.lastSeen || a.state_since) ? ago(r.lastSeen || a.state_since, now) : '(time unknown)'}`;
   return [pc, project].filter(Boolean).join(', ') || 'Nobody yet';
 }
 

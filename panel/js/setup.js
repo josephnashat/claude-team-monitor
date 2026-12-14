@@ -391,8 +391,9 @@ function addPcArea() {
   function watch() {
     clearInterval(timer);
     timer = setInterval(async () => {
-      const r = await db.from('devices').select('id, last_seen_at').eq('id', dev.id).maybeSingle();
-      if (r.data?.last_seen_at) { seenAt = r.data.last_seen_at; clearInterval(timer); token = null; draw(); }
+      let r;
+      try { r = await db.from('devices').select('id, last_seen_at').eq('id', dev.id).maybeSingle(); } catch { return; } // try again in 5 s
+      if (r?.data?.last_seen_at) { seenAt = r.data.last_seen_at; clearInterval(timer); token = null; draw(); }
     }, 5000);
   }
 

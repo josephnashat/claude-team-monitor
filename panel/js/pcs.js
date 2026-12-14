@@ -7,11 +7,14 @@ import { ago, checkLate } from './logic.js';
 
 const badge = (cls, text) => h('span', { class: `badge ${cls}` }, text);
 
+const isQuiet = (p, now) => !p.last_seen_at || now - new Date(p.last_seen_at).getTime() > 7 * 86400000;
+const isHealthy = (p, now) => !p.outdated && !checkLate(p, now) && !isQuiet(p, now);
+
 function card(p, latest, now) {
   const problems = [];
   if (p.outdated) problems.push(badge('bad', `Update to ${latest}`));
   if (checkLate(p, now)) problems.push(badge('bad', 'Background check stopped'));
-  const quiet = !p.last_seen_at || now - new Date(p.last_seen_at).getTime() > 7 * 86400000;
+  const quiet = isQuiet(p, now);
   if (quiet) problems.push(badge('off', 'Not seen for 7+ days'));
   const bad = problems.length > 0 && !quiet;
   const recent = (p.problems || []).map((x) => h('li', null, `${fmtDate(x.at)}: ${x.text}`));
@@ -41,7 +44,7 @@ export function renderPcs(main) {
   }, (d) => {
     const now = Date.now();
     const list = d.devices || [];
-    const healthy = list.filter((p) => !p.outdated && !checkLate(p, now)).length;
+    const healthy = list.filter((p) => isHealthy(p, now)).length;
     main.replaceChildren(
       h('div', { class: 'page-head' },
         h('h1', null, 'PCs'),

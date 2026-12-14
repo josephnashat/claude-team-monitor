@@ -284,7 +284,12 @@ details > summary { cursor: pointer; font-weight: 700; color: var(--accent-text)
 .chip { background: var(--surface); color: var(--fg); border: 2px solid var(--fg); border-radius: 999px; padding: .3rem 1rem; min-height: 40px; }
 .chip[aria-pressed=true] { background: var(--ink); color: #fff; border-color: var(--ink); }
 .chip[disabled] { border-color: var(--line); color: var(--muted); text-decoration: line-through; opacity: 1; }
-@media (prefers-color-scheme: dark) { .chip[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); } }
+@media (prefers-color-scheme: dark) {
+  .chip[aria-pressed=true], .toggle button[aria-pressed=true], .setup-menu a[aria-current] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+}
+/* Long names on small screens: wrap instead of pushing the page sideways. */
+.chip, .bubble .head > *, .acc-foot .grow, td, h1, h2, .acc-name { overflow-wrap: anywhere; min-width: 0; }
+.chip { max-width: 100%; }
 .compose-foot { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
 .compose-foot .grow { flex: 1; }
 .thread { list-style: none; margin: 0; padding: 0; display: grid; gap: .6rem; }

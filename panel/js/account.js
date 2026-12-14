@@ -2,7 +2,7 @@ import { db } from './db.js';
 import { h } from './dom.js';
 import { liveState, ago, toCsv, groupTotals, optionalResult, latestReporterVersion } from './logic.js';
 import { mountPage, check, fmtDate, fmtDuration } from './page.js';
-import { sessionContext, sessionTable, limitRings, limitRows } from './overview.js';
+import { sessionContext, sessionTable, limitRings, limitRows, livePct } from './overview.js';
 
 const SESSION_LIMIT = 500;
 const HISTORY_LIMIT = 100;
@@ -69,14 +69,14 @@ function draw(main, d, state, reload) {
   const header = h('div', null,
     h('p', null, h('a', { href: '#overview' }, '‹ Overview')),
     h('div', { class: 'acc-top', style: 'margin-bottom:1rem' },
-      d.status ? limitRings(st.seven_day_pct ?? null, st.five_hour_pct ?? null, a.label) : null,
+      limitRings(livePct(st.seven_day_pct, st.seven_day_resets_at, d.now), livePct(st.five_hour_pct, st.five_hour_resets_at, d.now), a.label),
       h('div', { class: 'acc-body' },
         h('h1', { style: 'margin:0' }, a.label, ' ', h('span', { class: `badge ${live}` }, live)),
         h('p', { class: 'muted', style: 'margin:.2rem 0 .5rem' },
           `${a.kind} account${a.owner ? ` · ${a.owner}` : ''} · ${ACCOUNT_STATE[a.state] || a.state} since ${ago(a.state_since, d.now)}`,
           a.current_device_id ? ` · on ${devName(a.current_device_id)}` : '',
           a.current_project ? ` · project ${a.current_project}` : ''),
-        d.status ? limitRows(st, d.now) : null)));
+        limitRows(st, d.now))));
 
   const history = h('section', null,
     h('h2', null, 'Assignment history', h('span', { class: 'count' }, d.history.length)),

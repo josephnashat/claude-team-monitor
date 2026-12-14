@@ -115,6 +115,10 @@ function bubble(t, devName, onChange) {
 
 // Remembers the ticked PCs while the dashboard is open (survives Refresh and coming back to the page).
 let picked = null;
+// Unsent text and the last send result also survive the redraw that follows a send.
+let draft = '';
+let notice = null;
+let appliedWant = null;
 
 function composeCard(devices, onSent) {
   const usable = devices.filter((d) => !messageBlockReason(d));
@@ -141,11 +145,15 @@ function composeCard(devices, onSent) {
   const text = h('textarea', { rows: 4, class: 'pr-input', 'aria-label': 'Message', placeholder: 'Write your message' });
   const count = h('small', { class: 'muted grow', 'aria-live': 'polite' });
   const btn = h('button', { type: 'button', class: 'primary' });
-  const result = h('p', { class: 'muted', role: 'status', style: 'margin:0' });
+  const result = h('p', { class: notice?.cls || 'muted', role: 'status', style: 'margin:0' }, notice?.text || '');
+  notice = null;
+  text.value = draft;
+  let sending = false;
   function update() {
     count.textContent = `${text.value.length} / ${MESSAGE_MAX}`;
-    btn.textContent = picked.size === 1 ? 'Send to 1 PC' : `Send to ${picked.size} PCs`;
-    btn.disabled = picked.size === 0 || messageTextError(text.value) !== null;
+    btn.textContent = sending ? 'Sending...' : picked.size === 1 ? 'Send to 1 PC' : `Send to ${picked.size} PCs`;
+    btn.disabled = sending || picked.size === 0 || messageTextError(text.value) !== null;
+    for (const c of [all, kind, ...chips.values()]) if (!c.title) c.disabled = sending;
   }
   function refreshPicks() {
     all.setAttribute('aria-pressed', String(usable.length > 0 && picked.size === usable.length));
@@ -154,29 +162,41 @@ function composeCard(devices, onSent) {
     update();
     onPick();
   }
-  text.addEventListener('input', update);
+  text.addEventListener('input', () => { draft = text.value; update(); });
   btn.addEventListener('click', async () => {
+    if (sending) return;
     const targets = usable.filter((d) => picked.has(d.id));
     const body = text.value.trim();
-    btn.disabled = true;
+    sending = true;
     text.disabled = true;
+    update();
     const failed = [];
     for (const d of targets) {
-      const { error } = await db.rpc('send_message', { p_device: d.id, p_kind: kind.value, p_text: body, p_account: null, p_session: null });
-      if (error) failed.push(`${d.name} (${error.message})`);
+      let error;
+      try {
+        ({ error } = await db.rpc('send_message', { p_device: d.id, p_kind: kind.value, p_text: body, p_account: null, p_session: null }));
+      } catch (e) { error = e; }
+      if (error) failed.push({ d, why: error.message || String(error) });
+      else picked.delete(d.id); // sent: un-pick, so sending again only goes to the PCs that failed
     }
+    sending = false;
     text.disabled = false;
+    const failText = failed.map((f) => `${f.d.name} (${f.why})`).join(', ');
     if (failed.length === targets.length) {
+      targets.forEach((d) => picked.add(d.id));
       result.className = 'error';
-      result.textContent = `Not sent: ${failed.join(', ')}`;
-      update();
+      result.textContent = `Not sent: ${failText}`;
+      refreshPicks();
       return;
     }
-    text.value = '';
-    result.className = 'muted';
-    result.textContent = failed.length === 0 ? `Sent to ${targets.map((d) => d.name).join(', ')}.`
-      : `Sent to ${targets.length - failed.length} of ${targets.length}. Not sent: ${failed.join(', ')}.`;
-    update();
+    if (failed.length === 0) {
+      targets.forEach((d) => picked.add(d.id)); // keep the same picks for the next message
+      draft = '';
+      notice = { cls: 'muted', text: `Sent to ${targets.map((d) => d.name).join(', ')}.` };
+    } else {
+      draft = body; // keep the text; only the failed PCs stay picked
+      notice = { cls: 'error', text: `Sent to ${targets.length - failed.length} of ${targets.length}. Not sent: ${failText}. Press Send to try those again.` };
+    }
     onSent();
   });
   const el = h('section', { class: 'card msg-compose', 'aria-label': 'New message' },
@@ -192,9 +212,13 @@ function composeCard(devices, onSent) {
 export function renderMessages(main, _name, route) {
   const want = route?.params?.get('pc');
   const reload = mountPage(main, loadPage, (d) => {
-    if (picked === null || want) {
-      picked = new Set(want ? [want] : d.devices.filter((x) => !messageBlockReason(x)).map((x) => x.id));
+    if (want && want !== appliedWant) {
+      appliedWant = want; // #messages?pc=<id> picks that PC once, not on every refresh
+      picked = new Set([want]);
+    } else if (picked === null) {
+      picked = new Set(d.devices.filter((x) => !messageBlockReason(x)).map((x) => x.id));
     }
+    if (!want) appliedWant = null;
     const names = new Map(d.devices.map((x) => [x.id, x.name]));
     const history = h('ul', { class: 'thread' });
     const drawHistory = () => {
