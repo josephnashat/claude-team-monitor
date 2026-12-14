@@ -303,13 +303,14 @@ details > summary { cursor: pointer; font-weight: 700; color: var(--accent-text)
 .msg-cancel .error { display: inline; margin: 0 0 0 .3rem; }
 
 /* PCs */
-.pc { background: var(--surface); border-radius: var(--r-lg); padding: 1rem 1.1rem; border: 2px solid transparent; display: grid; gap: .6rem; min-width: 0; }
+.pc { background: var(--surface); border-radius: var(--r-lg); padding: 1rem 1.1rem; border: 2px solid transparent; display: flex; flex-direction: column; gap: .6rem; min-width: 0; }
+.pc > .pc-actions:last-child { margin-top: auto; }
 .pc.bad { border-color: var(--bad); }
 .pc-head { display: flex; align-items: center; gap: .6rem; }
 .pc-head h2 { margin: 0; font-size: 1.25rem; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .dot { width: 12px; height: 12px; border-radius: 50%; flex: none; background: var(--ok); }
 .dot.bad { background: var(--bad); } .dot.warn { background: var(--warn); } .dot.off { background: var(--bar-muted); }
-.chiprow { display: flex; flex-wrap: wrap; gap: .4rem; }
+.chiprow { display: flex; flex-wrap: wrap; gap: .4rem; align-items: flex-start; }
 .pc-problems { margin: 0; padding-left: 1.1rem; font-size: .88rem; color: var(--muted); }
 .pc-actions { display: flex; gap: .5rem; flex-wrap: wrap; }
 .pc-actions button { flex: 1 1 auto; min-height: 44px; white-space: nowrap; }

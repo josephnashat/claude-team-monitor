@@ -7,6 +7,10 @@ import { mountPage, check, fmtDate } from './page.js';
 import { ago, checkLate, commandName } from './logic.js';
 import { cmdBox } from './fixpc.js';
 
+// The team bot that sends the alerts and the /notify messages.
+const BOT_NAME = '@JoeClaudemonitorbot';
+const BOT_URL = 'https://t.me/JoeClaudemonitorbot';
+
 const badge = (cls, text) => h('span', { class: `badge ${cls}` }, text);
 const isQuiet = (p, now) => !p.last_seen_at || now - new Date(p.last_seen_at).getTime() > 7 * 86400000;
 const isHealthy = (p, now) => !p.outdated && !checkLate(p, now) && !isQuiet(p, now);
@@ -48,11 +52,16 @@ function telegramPanel(p, linked, reload) {
     if (open.code && open.until > Date.now()) {
       const mins = Math.max(1, Math.round((open.until - Date.now()) / 60000));
       parts.push(
-        h('ol', { class: 'link-steps' },
-          h('li', null, 'Open Telegram on the phone that should get ', h('strong', null, p.name), '\'s messages.'),
-          h('li', null, 'Open the team bot (the one that sends the alerts) and press Start.'),
-          h('li', null, 'Send this message to the bot:')),
-        cmdBox(`/link ${open.code}`, 'Link message'),
+        h('p', { style: 'margin:0' }, h('strong', null, 'Quickest: '), 'open this link on the phone that should get ', h('strong', null, p.name),
+          '\'s messages, then press Start in Telegram. That is all.'),
+        cmdBox(`${BOT_URL}?start=${open.code}`, 'One-tap link'),
+        h('details', null, h('summary', null, 'Or link by hand'),
+          h('ol', { class: 'link-steps', style: 'margin-top:.5rem' },
+            h('li', null, 'Open Telegram on that phone and search for ', h('strong', null, BOT_NAME), ', or open ',
+              h('a', { href: BOT_URL, target: '_blank', rel: 'noopener' }, BOT_URL.replace('https://', '')), '.'),
+            h('li', null, 'Tap the bot (it shows as "Claudemonitorbot"), then tap Start.'),
+            h('li', null, 'Send this message to the bot:')),
+          cmdBox(`/link ${open.code}`, 'Link message')),
         h('small', null, `The code works once, for ${mins} more min. The bot answers "Linked to PC ${p.name}".`));
     }
     parts.push(h('div', { class: 'pc-actions' },
