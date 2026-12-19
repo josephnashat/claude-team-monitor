@@ -63,8 +63,8 @@ function notifyHelp() {
     h('ul', null,
       h('li', null, code('/notify-hany <message>'), ' sends it now.'),
       h('li', null, code('/notify-hany when <condition>: <message>'), ' sends it once the condition is verifiably true (or when Claude stops), with a short status from Claude: done or not, and the result. The message after the colon is optional.'),
-      h('li', null, 'The message shows in the message window on Hany\'s PC ("Message from <sender>") and goes to the Telegram chat linked to Hany\'s PC. Hany can reply in the window; the reply pops up on the sender\'s PC.'),
-      h('li', null, 'To your own PC it only goes to Telegram. A PC with no linked chat still gets the window; the sender is told "no Telegram chat linked".'),
+      h('li', null, 'The message goes only to the Telegram chat linked to Hany\'s PC; nothing pops up on the PC. Hany answers by replying to it in Telegram; the reply pops up on the sender\'s PC and goes to the sender\'s Telegram.'),
+      h('li', null, 'A PC with no linked chat gets the message window instead; the sender is told "sent as a pop-up". To your own PC it goes to your Telegram.'),
       h('li', null, 'PCs on reporter 1.3.3 or older only have ', code('/notify-joe'), ', which goes to your Telegram chat as before.')),
     h('p', null, 'It uses a little of the account\'s usage, so it cannot run while that account is at its limit. The message can be 500 characters and the condition 200. At most 20 per PC per hour.'));
 }

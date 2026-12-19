@@ -63,7 +63,7 @@ if ($result -eq 'ok') {
     exit 0
 }
 if ($result -eq 'ok_no_chat') {
-    Write-Output 'Notification sent (no Telegram chat linked for that PC).'
+    Write-Output 'Notification sent as a pop-up on that PC (no Telegram chat is linked to it).'
     exit 0
 }
 if ($result -eq 'no_chat') {

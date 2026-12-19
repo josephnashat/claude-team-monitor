@@ -1,6 +1,6 @@
 Set-StrictMode -Version Latest
 
-$script:ReporterVersion = '1.4.0'
+$script:ReporterVersion = '1.4.1'
 $script:MaxStr = 500
 
 function Get-ReporterVersion { return $script:ReporterVersion }

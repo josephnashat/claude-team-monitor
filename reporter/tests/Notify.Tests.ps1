@@ -208,7 +208,7 @@ Describe 'notify.ps1' {
         $r.Code | Should -Be 0
     }
     It 'prints the line for <answer>' -ForEach @(
-        @{ answer = 'ok_no_chat'; line = 'Notification sent (no Telegram chat linked for that PC).'; code = 0 }
+        @{ answer = 'ok_no_chat'; line = 'Notification sent as a pop-up on that PC (no Telegram chat is linked to it).'; code = 0 }
         @{ answer = 'no_chat'; line = 'Notification not sent: no Telegram chat is linked to this PC.'; code = 1 }
         @{ answer = 'unknown_pc'; line = 'Notification not sent: unknown_pc'; code = 1 }
     ) {
