@@ -37,6 +37,20 @@ export function limitView(pct, resetsAt, reportedAt, now) {
   return { pct, label: `${pct}% · resets ${fmtWhen(resetsAt)}` };
 }
 
+// overview_samples() sends {account_id: [[unix seconds, seven_day_pct], ...]}; forecast() reads rows.
+export function expandSamples(compact) {
+  const rows = [];
+  if (!compact || typeof compact !== 'object') return rows;
+  for (const [account_id, pts] of Object.entries(compact)) {
+    if (!Array.isArray(pts)) continue;
+    for (const p of pts) {
+      if (!Array.isArray(p) || typeof p[0] !== 'number' || typeof p[1] !== 'number') continue;
+      rows.push({ account_id, at: new Date(p[0] * 1000).toISOString(), seven_day_pct: p[1] });
+    }
+  }
+  return rows;
+}
+
 export function forecast(samples, field, resetsAt, now) {
   const unknown = { kind: 'unknown' };
   const nowMs = ms(now);

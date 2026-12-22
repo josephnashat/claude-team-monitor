@@ -64,6 +64,7 @@ const RPC = {
   create_device: () => 'cam_preview',
   rename_device: () => null,
   unlink_telegram: () => null,
+  overview_samples: () => limit_samples.reduce((o, r) => ((o[r.account_id] ||= []).push([Math.floor(Date.parse(r.at) / 1000), r.seven_day_pct]), o), {}),
   next_backup: () => [{ label: 'Backup 2', reason: 'free, lowest weekly use' }],
   overview_insights: () => ({
     tz: 'Africa/Cairo', limits_week: 3, limits_prev_week: 5, tokens_week: 18400000, cost_week: 61.2,

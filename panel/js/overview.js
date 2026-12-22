@@ -1,6 +1,6 @@
 import { db } from './db.js';
 import { h } from './dom.js';
-import { liveState, forecast, ago, semverLt, visibleWarnings, optionalResult, messageBlockReason, needsUpdate, latestReporterVersion, limitTone, resetText, ringDash } from './logic.js';
+import { liveState, forecast, expandSamples, ago, semverLt, visibleWarnings, optionalResult, messageBlockReason, needsUpdate, latestReporterVersion, limitTone, resetText, ringDash } from './logic.js';
 import { renderInsights } from './insights.js';
 import { renderNotifications } from './notifications.js';
 import { dismissControl } from './dismiss.js';
@@ -38,13 +38,12 @@ async function load() {
   const now = Date.now();
   const since = new Date(now - LIVE_WINDOW_MS).toISOString();
   const notesSince = new Date(now - 7 * 86400000).toISOString();
-  const samplesSince = new Date(now - SAMPLE_WINDOW_MS).toISOString();
   const required = withTimeout(Promise.all([
     db.from('accounts').select('*').order('label'),
     db.from('account_status').select('*'),
     db.from('sessions').select('*').neq('state', 'ended').gte('last_seen_at', since),
     db.from('devices').select('*').is('revoked_at', null).order('name'),
-    db.from('limit_samples').select('account_id, at, five_hour_pct, seven_day_pct').gte('at', samplesSince),
+    db.rpc('overview_samples', { p_hours: SAMPLE_WINDOW_MS / 3600000 }),
     db.from('settings').select('*').eq('id', 1).maybeSingle(),
     db.rpc('next_backup'),
   ]), LOAD_TIMEOUT_MS);
@@ -61,7 +60,7 @@ async function load() {
   return {
     now: new Date(now),
     accounts: accounts.data, status: status.data, sessions: sessions.data,
-    devices: devices.data, samples: samples.data, settings: settings.data,
+    devices: devices.data, samples: expandSamples(samples.data), settings: settings.data,
     next: next.data?.[0] || null,
     // Insights, dismissals and notifications are optional: their failure or slowness must not hide the tables.
     insights: insights.error ? null : insights.data || null,

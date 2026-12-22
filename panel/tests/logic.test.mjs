@@ -438,3 +438,15 @@ test('updateAction: reload once for a new version, banner when busy or the reloa
   assert.equal(updateAction('abc', 'def', null, true), 'banner'); // typing: never throw text away
   assert.equal(updateAction('abc', 'def', 'def', false), 'banner'); // already reloaded for def: no loop
 });
+
+test('expandSamples: compact {account: [[unix s, pct]]} becomes sample rows the forecast reads', async () => {
+  const { expandSamples } = await import('../js/logic.js');
+  const rows = expandSamples({ a1: [[1700000000, 10], [1700003600, 20]], a2: [[1700000000, 5]] });
+  assert.deepEqual(rows, [
+    { account_id: 'a1', at: new Date(1700000000000).toISOString(), seven_day_pct: 10 },
+    { account_id: 'a1', at: new Date(1700003600000).toISOString(), seven_day_pct: 20 },
+    { account_id: 'a2', at: new Date(1700000000000).toISOString(), seven_day_pct: 5 },
+  ]);
+  assert.deepEqual(expandSamples(null), []);
+  assert.deepEqual(expandSamples({ a1: 'bad', a2: [[1, null], ['x', 3]] }), []);
+});
