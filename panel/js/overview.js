@@ -343,7 +343,6 @@ export function renderOverview(main) {
 
   let loaded = false;
   let errBanner = null;
-  let last = null; // the last full load, reused by the light update
 
   function showError(e) {
     if (!loaded) {
@@ -362,7 +361,7 @@ export function renderOverview(main) {
     busy = true;
     try {
       const d = await load();
-      if (alive) { last = d; draw(main, d, refresh); loaded = true; errBanner = null; }
+      if (alive) { draw(main, d, refresh); loaded = true; errBanner = null; }
     } catch (e) {
       if (alive) showError(e);
     } finally {
@@ -370,29 +369,12 @@ export function renderOverview(main) {
       if (again && alive) { again = false; refresh(); }
     }
   }
-  // Light update: only the session and weekly limits (account_status, a few KB), once a minute while
-  // the page is on screen and when you come back to it. Everything else loads when the page opens, on
-  // Refresh or after an action (the old full reload every 30 s used most of the Supabase bandwidth).
-  async function updateLimits() {
-    if (!alive || busy || !last || document.visibilityState !== 'visible') return;
-    try {
-      const r = await withTimeout(db.from('account_status').select('*'), LOAD_TIMEOUT_MS);
-      if (r.error) throw r.error;
-      if (!alive || busy || !last) return;
-      last = { ...last, status: r.data, now: new Date() };
-      draw(main, last, refresh);
-    } catch { /* keep the numbers shown; the next minute tries again */ }
-  }
-  const onVisible = () => { if (document.visibilityState === 'visible') updateLimits(); };
-  const tick = setInterval(updateLimits, 60000);
-  document.addEventListener('visibilitychange', onVisible);
-
+  // No automatic refresh (it used most of the Supabase bandwidth): the page loads once when opened,
+  // and again on Refresh or after an action on it.
   main.replaceChildren(h('p', { class: 'muted' }, 'Loading...'));
   refresh();
 
   cleanup = () => {
     alive = false;
-    clearInterval(tick);
-    document.removeEventListener('visibilitychange', onVisible);
   };
 }
