@@ -324,7 +324,8 @@ function draw(main, d, onDismiss) {
   main.replaceChildren(...[
     h('div', { class: 'page-head' },
       h('h1', null, 'Accounts'),
-      h('span', { class: 'stamp muted grow' }, `Live, updated ${d.now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`),
+      h('span', { class: 'stamp muted grow' }, `Updated ${d.now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`),
+      h('button', { type: 'button', class: 'refresh-btn', onclick: (e) => { e.currentTarget.disabled = true; e.currentTarget.textContent = 'Refreshing...'; onDismiss(); } }, 'Refresh'),
       nextBackupPill(d)),
     h('p', { class: 'lede' }, 'Outer ring: weekly limit. Inner ring: current session (5-hour) limit.'),
     warnings(d, onDismiss),
@@ -338,7 +339,6 @@ function draw(main, d, onDismiss) {
 export function renderOverview(main) {
   stopOverview();
   let alive = true;
-  let timer = null;
   let busy = false;
   let again = false;
 
@@ -370,21 +370,12 @@ export function renderOverview(main) {
       if (again && alive) { again = false; refresh(); }
     }
   }
-  const debounced = () => { clearTimeout(timer); timer = setTimeout(refresh, 1000); };
-
+  // No automatic refresh (it used most of the Supabase bandwidth): the page loads once when opened,
+  // and again on Refresh or after an action on it.
   main.replaceChildren(h('p', { class: 'muted' }, 'Loading...'));
-  const channel = db.channel('overview');
-  for (const table of ['accounts', 'account_status', 'sessions', 'devices']) {
-    channel.on('postgres_changes', { event: '*', schema: 'public', table }, debounced);
-  }
-  channel.subscribe();
-  const poll = setInterval(refresh, 30000);
   refresh();
 
   cleanup = () => {
     alive = false;
-    clearTimeout(timer);
-    clearInterval(poll);
-    db.removeChannel(channel);
   };
 }
