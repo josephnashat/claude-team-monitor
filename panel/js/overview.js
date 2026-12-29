@@ -1,6 +1,6 @@
 import { db } from './db.js';
 import { h } from './dom.js';
-import { liveState, forecast, expandSamples, ago, semverLt, visibleWarnings, optionalResult, messageBlockReason, needsUpdate, latestReporterVersion, limitTone, resetText, ringDash, canStart } from './logic.js';
+import { liveState, forecast, expandSamples, ago, semverLt, visibleWarnings, optionalResult, messageBlockReason, needsUpdate, latestReporterVersion, limitTone, resetText, ringDash, canStart, ringTones } from './logic.js';
 import { renderInsights } from './insights.js';
 import { renderNotifications } from './notifications.js';
 import { dismissControl } from './dismiss.js';
@@ -181,15 +181,20 @@ function svg(tag, attrs, ...kids) {
 
 // Two rings: outer = weekly limit, inner = current session (5-hour) limit. Centre: weekly %.
 export function limitRings(weekly, session, label) {
-  const ring = (r, w, pct) => [
-    svg('circle', { cx: 56, cy: 56, r, fill: 'none', class: 'track', 'stroke-width': w }),
-    svg('circle', { cx: 56, cy: 56, r, fill: 'none', class: `tone-${limitTone(pct)}`, 'stroke-width': w,
+  const tones = ringTones(weekly, session);
+  const ring = (r, w, pct, tone, trackClass) => [
+    svg('circle', { cx: 56, cy: 56, r, fill: 'none', class: trackClass, 'stroke-width': w }),
+    svg('circle', { cx: 56, cy: 56, r, fill: 'none', class: `tone-${tone}`, 'stroke-width': w,
       'stroke-linecap': 'round', 'stroke-dasharray': ringDash(pct, r), transform: 'rotate(-90 56 56)' }),
   ];
-  const aria = `${label}: weekly ${weekly == null ? 'unknown' : `${weekly}%`}, current session ${session == null ? 'unknown' : `${session}%`}`;
+  const pctText = (p) => (p == null ? '–' : `${Math.round(p)}%`);
+  const aria = `${label}: weekly ${weekly == null ? 'unknown' : `${weekly}%`}, current session ${session == null ? 'unknown' : `${session}%`}${tones.blocked ? ', weekly limit full' : ''}`;
+  // Middle: weekly % (big) over current session % (small).
   return svg('svg', { class: 'ring', viewBox: '0 0 112 112', role: 'img', 'aria-label': aria },
-    ...ring(48, 12, weekly), ...ring(32, 8, session),
-    svg('text', { x: 56, y: 63, 'text-anchor': 'middle' }, weekly == null ? '–' : `${Math.round(weekly)}%`));
+    ...ring(48, 12, weekly, tones.weekly, tones.blocked ? 'track blocked' : 'track'),
+    ...ring(32, 8, session, tones.session, tones.blocked ? 'track blocked' : 'track'),
+    svg('text', { x: 56, y: 57, 'text-anchor': 'middle' }, pctText(weekly)),
+    svg('text', { x: 56, y: 72, 'text-anchor': 'middle', class: 'sub' }, `now ${pctText(session)}`));
 }
 
 // Percent shown on the card, or null once the window has reset since the last report.

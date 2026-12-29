@@ -130,8 +130,9 @@ button.dismiss { background: none; border: 0; color: inherit; padding: 0 .4rem; 
 .acc-top { display: flex; gap: 1.1rem; align-items: center; min-width: 0; }
 .ring { flex: none; width: 112px; height: 112px; }
 .ring .track { stroke: var(--track); }
-.ring text { fill: var(--fg); font: 800 21px var(--head); }
-.ring .sub { font: 700 11px var(--text); fill: var(--muted); }
+.ring text { fill: var(--fg); font: 800 19px var(--head); }
+.ring .track.blocked { stroke: var(--bad-soft); }
+.ring .sub { font: 700 10px var(--text); fill: var(--muted); }
 .tone-ok { stroke: var(--ok); } .tone-warn { stroke: var(--warn); } .tone-bad { stroke: var(--bad); } .tone-none { stroke: transparent; }
 .txt-ok { color: var(--ok-text); } .txt-warn { color: var(--warn-text); } .txt-bad { color: var(--bad-text); } .txt-none { color: var(--muted); }
 .acc-body { min-width: 0; display: grid; gap: .25rem; flex: 1; }

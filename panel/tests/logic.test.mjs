@@ -1,7 +1,7 @@
 process.env.TZ = 'UTC';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, needsUpdate, latestReporterVersion, FALLBACK_REPORTER_VERSION , parseRoute, limitTone, resetText, ringDash, pickedHistory, commandName, updateAction, canStart } from '../js/logic.js';
+import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, needsUpdate, latestReporterVersion, FALLBACK_REPORTER_VERSION , parseRoute, limitTone, resetText, ringDash, pickedHistory, commandName, updateAction, canStart, ringTones } from '../js/logic.js';
 
 const now = new Date('2026-12-08T12:00:00Z');
 const minAgo = (m) => new Date(now.getTime() - m * 60000).toISOString();
@@ -491,4 +491,11 @@ test('insightCards lists free backups that can start, and the next one otherwise
   const c2 = insightCards(rows, {}, NOW);
   assert.deepEqual(c2.readyNames, ['AI-5']);
   assert.equal(c2.nextReady, null);
+});
+
+test('ringTones: a full week turns both rings red', () => {
+  assert.deepEqual(ringTones(65, 3), { weekly: 'warn', session: 'ok', blocked: false });
+  assert.deepEqual(ringTones(99, 3), { weekly: 'bad', session: 'bad', blocked: true });
+  assert.deepEqual(ringTones(95, null), { weekly: 'bad', session: 'bad', blocked: true });
+  assert.deepEqual(ringTones(null, 40), { weekly: 'none', session: 'ok', blocked: false });
 });

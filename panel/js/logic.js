@@ -169,6 +169,12 @@ export function slotRuns(slots) {
 // A limit at or above this counts as full: there is no room left to start real work.
 export const FULL_PCT = 95;
 
+// Ring colours. A full weekly limit blocks the account, so both rings turn red.
+export function ringTones(weekly, session) {
+  const blocked = weekly != null && Number(weekly) >= FULL_PCT;
+  return { weekly: limitTone(weekly), session: blocked ? 'bad' : limitTone(session), blocked };
+}
+
 // Can this account start work now? A full limit whose reset time has not passed blocks it
 // until that reset; when both are full, the later reset (normally the weekly one) decides.
 export function canStart(st, now) {
