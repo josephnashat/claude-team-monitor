@@ -166,17 +166,38 @@ export function slotRuns(slots) {
   return runs;
 }
 
+// A limit at or above this counts as full: there is no room left to start real work.
+export const FULL_PCT = 95;
+
+// Can this account start work now? A full limit whose reset time has not passed blocks it
+// until that reset; when both are full, the later reset (normally the weekly one) decides.
+export function canStart(st, now) {
+  const t = new Date(now).getTime();
+  let block = null;
+  for (const [limit, pct, at] of [['session', st?.five_hour_pct, st?.five_hour_resets_at], ['weekly', st?.seven_day_pct, st?.seven_day_resets_at]]) {
+    if (pct == null || Number(pct) < FULL_PCT) continue;
+    if (at != null && new Date(at).getTime() <= t) continue;
+    if (!block || (at != null && (block.until == null || new Date(at) > new Date(block.until)))) block = { until: at ?? null, limit };
+  }
+  return block ? { ready: false, ...block } : { ready: true, until: null, limit: null };
+}
+
 // Overview stat cards. `ins` (overview_insights JSON) may be null when the RPC failed.
-export function insightCards(rows, ins) {
+export function insightCards(rows, ins, now = Date.now()) {
   const list = rows || [];
   const working = list.filter((r) => r.state === 'working');
   const backups = list.filter((r) => r.a?.kind === 'backup');
   const limitsWeek = Number(ins?.limits_week) || 0;
+  const free = backups.filter((r) => r.a.state === 'free').map((r) => ({ label: r.a.label, s: canStart(r.st, now) }));
+  const readyNames = free.filter((f) => f.s.ready).map((f) => f.label);
+  const waiting = free.filter((f) => !f.s.ready && f.s.until).sort((x, y) => new Date(x.s.until) - new Date(y.s.until));
   return {
     workingAccounts: working.length,
     workingDevices: new Set(working.map((r) => r.a?.current_device_id).filter((d) => d != null)).size,
     backupsFree: backups.filter((r) => r.a.state === 'free').length,
     backupsTotal: backups.length,
+    readyNames,
+    nextReady: readyNames.length || !waiting.length ? null : { label: waiting[0].label, at: waiting[0].s.until },
     limitsWeek,
     limitsDelta: limitsWeek - (Number(ins?.limits_last_week) || 0),
     tokensWeek: Number(ins?.tokens_week) || 0,

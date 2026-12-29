@@ -1,6 +1,6 @@
 // Overview insights: stat cards and four small HTML charts. DOM only via h().
 import { h } from './dom.js';
-import { slotRuns, insightCards, fmtTokens, slotTime, dayLabel, fmtHours, deltaText } from './logic.js';
+import { slotRuns, insightCards, fmtTokens, slotTime, dayLabel, fmtHours, deltaText, resetText } from './logic.js';
 
 const num = (v) => Number(v) || 0;
 const fmtInt = (v) => num(v).toLocaleString('en-US');
@@ -113,12 +113,16 @@ function backupsChart(ins) {
 // `ins` is the overview_insights() JSON, or null when that call failed.
 export function renderInsights(ins, rows, now) {
   if (!ins) return h('section', { class: 'insights' }, h('p', { class: 'muted' }, 'Insights unavailable'));
-  const c = insightCards(rows, ins);
+  const c = insightCards(rows, ins, now);
+  const n = c.readyNames.length;
+  const startNote = n ? `${n} can start now: ${c.readyNames.join(', ')}`
+    : c.nextReady ? `none can start now; first: ${c.nextReady.label} at ${resetText(c.nextReady.at, now)}`
+      : c.backupsFree ? 'none can start now' : 'ready to hand out';
   const total = (rows || []).length;
   return h('section', { class: 'insights' },
     h('div', { class: 'stats' },
       card('Working now', `${c.workingAccounts} of ${total}`, `on ${c.workingDevices} PC${c.workingDevices === 1 ? '' : 's'}`),
-      card('Backups free', `${c.backupsFree} of ${c.backupsTotal}`, 'ready to hand out'),
+      card('Backups free', `${c.backupsFree} of ${c.backupsTotal}`, startNote),
       card('Limits hit this week', String(c.limitsWeek), deltaText(c.limitsDelta)),
       card('Usage this week', `${fmtTokens(c.tokensWeek)} tokens`, `≈ $${c.costWeek.toFixed(2)} estimate`)),
     h('div', { class: 'charts' },

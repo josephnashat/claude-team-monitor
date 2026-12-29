@@ -1,7 +1,7 @@
 process.env.TZ = 'UTC';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, needsUpdate, latestReporterVersion, FALLBACK_REPORTER_VERSION , parseRoute, limitTone, resetText, ringDash, pickedHistory, commandName, updateAction } from '../js/logic.js';
+import { liveState, limitView, forecast, ago, toCsv, groupTotals, esc, semverLt, demandView, slotRuns, insightCards, fmtTokens, warningKey, visibleWarnings, slotTime, dayLabel, fmtHours, deltaText, notificationItems, optionalResult, needsUpdate, latestReporterVersion, FALLBACK_REPORTER_VERSION , parseRoute, limitTone, resetText, ringDash, pickedHistory, commandName, updateAction, canStart } from '../js/logic.js';
 
 const now = new Date('2026-12-08T12:00:00Z');
 const minAgo = (m) => new Date(now.getTime() - m * 60000).toISOString();
@@ -158,20 +158,20 @@ test('insightCards counts working, backups and deltas', () => {
     { a: { kind: 'main', state: 'in_use', current_device_id: 'd1' }, state: 'working' },
     { a: { kind: 'backup', state: 'in_use', current_device_id: 'd1' }, state: 'working' },
     { a: { kind: 'main', state: 'in_use', current_device_id: 'd2' }, state: 'working' },
-    { a: { kind: 'backup', state: 'free', current_device_id: null }, state: 'offline' },
+    { a: { kind: 'backup', state: 'free', label: 'B1', current_device_id: null }, state: 'offline' },
     { a: { kind: 'backup', state: 'possibly_free', current_device_id: null }, state: 'idle' },
     { a: { kind: 'main', state: 'in_use', current_device_id: 'd3' }, state: 'idle' },
   ];
   const ins = { limits_week: 5, limits_last_week: 2, tokens_week: '41000000', cost_week: '12.5' };
   assert.deepEqual(insightCards(rows, ins), {
-    workingAccounts: 3, workingDevices: 2, backupsFree: 1, backupsTotal: 3,
+    workingAccounts: 3, workingDevices: 2, backupsFree: 1, backupsTotal: 3, readyNames: ['B1'], nextReady: null,
     limitsWeek: 5, limitsDelta: 3, tokensWeek: 41000000, costWeek: 12.5,
   });
 });
 
 test('insightCards tolerates missing insights', () => {
   assert.deepEqual(insightCards([], null), {
-    workingAccounts: 0, workingDevices: 0, backupsFree: 0, backupsTotal: 0,
+    workingAccounts: 0, workingDevices: 0, backupsFree: 0, backupsTotal: 0, readyNames: [], nextReady: null,
     limitsWeek: 0, limitsDelta: 0, tokensWeek: 0, costWeek: 0,
   });
   assert.equal(insightCards(null, undefined).workingAccounts, 0);
@@ -449,4 +449,46 @@ test('expandSamples: compact {account: [[unix s, pct]]} becomes sample rows the 
   ]);
   assert.deepEqual(expandSamples(null), []);
   assert.deepEqual(expandSamples({ a1: 'bad', a2: [[1, null], ['x', 3]] }), []);
+});
+
+const NOW = new Date('2026-12-29T12:00:00Z');
+const inH = (h) => new Date(NOW.getTime() + h * 3600000).toISOString();
+
+test('canStart: room on both limits means ready now', () => {
+  assert.deepEqual(canStart({ five_hour_pct: 40, five_hour_resets_at: inH(2), seven_day_pct: 70, seven_day_resets_at: inH(50) }, NOW),
+    { ready: true, until: null, limit: null });
+});
+
+test('canStart: a full session waits for the session reset', () => {
+  assert.deepEqual(canStart({ five_hour_pct: 100, five_hour_resets_at: inH(3), seven_day_pct: 17, seven_day_resets_at: inH(100) }, NOW),
+    { ready: false, until: inH(3), limit: 'session' });
+  assert.equal(canStart({ five_hour_pct: 95, five_hour_resets_at: inH(1), seven_day_pct: 0, seven_day_resets_at: inH(9) }, NOW).ready, false);
+  assert.equal(canStart({ five_hour_pct: 94, five_hour_resets_at: inH(1), seven_day_pct: 0, seven_day_resets_at: inH(9) }, NOW).ready, true);
+});
+
+test('canStart: a full week wins over the session (the later reset)', () => {
+  assert.deepEqual(canStart({ five_hour_pct: 99, five_hour_resets_at: inH(1), seven_day_pct: 99, seven_day_resets_at: inH(5) }, NOW),
+    { ready: false, until: inH(5), limit: 'weekly' });
+});
+
+test('canStart: a limit whose reset time has passed counts as reset', () => {
+  assert.equal(canStart({ five_hour_pct: 100, five_hour_resets_at: inH(-1), seven_day_pct: 50, seven_day_resets_at: inH(9) }, NOW).ready, true);
+  assert.equal(canStart({}, NOW).ready, true);
+  assert.equal(canStart(null, NOW).ready, true);
+});
+
+test('insightCards lists free backups that can start, and the next one otherwise', () => {
+  const free = (label, st) => ({ a: { kind: 'backup', state: 'free', label }, st, state: 'offline' });
+  const rows = [
+    free('AI-2', { five_hour_pct: 100, five_hour_resets_at: inH(3) }),
+    free('AI-4', { five_hour_pct: 99, five_hour_resets_at: inH(1) }),
+    { a: { kind: 'backup', state: 'in_use', label: 'AI-1' }, st: {}, state: 'working' },
+  ];
+  const c = insightCards(rows, {}, NOW);
+  assert.deepEqual(c.readyNames, []);
+  assert.deepEqual(c.nextReady, { label: 'AI-4', at: inH(1) });
+  rows.push(free('AI-5', { seven_day_pct: 99, seven_day_resets_at: inH(-0.1) }));
+  const c2 = insightCards(rows, {}, NOW);
+  assert.deepEqual(c2.readyNames, ['AI-5']);
+  assert.equal(c2.nextReady, null);
 });

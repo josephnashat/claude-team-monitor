@@ -1,6 +1,6 @@
 import { db } from './db.js';
 import { h } from './dom.js';
-import { liveState, forecast, expandSamples, ago, semverLt, visibleWarnings, optionalResult, messageBlockReason, needsUpdate, latestReporterVersion, limitTone, resetText, ringDash } from './logic.js';
+import { liveState, forecast, expandSamples, ago, semverLt, visibleWarnings, optionalResult, messageBlockReason, needsUpdate, latestReporterVersion, limitTone, resetText, ringDash, canStart } from './logic.js';
 import { renderInsights } from './insights.js';
 import { renderNotifications } from './notifications.js';
 import { dismissControl } from './dismiss.js';
@@ -234,6 +234,21 @@ function whoText(r, now) {
   return [pc, project].filter(Boolean).join(', ') || 'Nobody yet';
 }
 
+// Free accounts only: can someone start work on it now, or when?
+function startLine(r, now) {
+  if (r.a.state !== 'free') return null;
+  const c = canStart(r.st, now);
+  if (c.ready) return h('div', { class: 'acc-start txt-ok' }, 'Can start now');
+  const why = c.limit === 'weekly' ? 'weekly full' : 'session full';
+  return h('div', { class: 'acc-start txt-bad' }, c.until ? `Can start at ${resetText(c.until, now)} (${why})` : `Can't start yet (${why})`);
+}
+
+function stateBadge(r, now) {
+  const { a } = r;
+  if (a.state === 'free' && !canStart(r.st, now).ready) return h('span', { class: 'badge limited' }, 'free, limit full');
+  return h('span', { class: `badge ${a.state}` }, ACCOUNT_STATE[a.state] || a.state);
+}
+
 function accountCard(r, d, ctx) {
   const now = d.now;
   const { a, st } = r;
@@ -261,9 +276,10 @@ function accountCard(r, d, ctx) {
       h('div', { class: 'acc-body' },
         h('div', { class: 'acc-name' },
           h('a', { href: `#account-${encodeURIComponent(a.id)}` }, a.label),
-          h('span', { class: `badge ${a.state}` }, ACCOUNT_STATE[a.state] || a.state),
+          stateBadge(r, now),
           outdatedBadge(r.dev, d.latestReporter)),
         h('div', { class: 'acc-who' }, whoText(r, now)),
+        startLine(r, now),
         limitRows(st, now),
         forecastLine(r.fc))),
     foot);

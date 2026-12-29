@@ -18,6 +18,7 @@ const ACC = [
   ['Main C', 'main', 'in_use', 'joe', 34, 12, 248, 4 * 24 * 60, 'team-monitor'],
   ['Backup 1', 'backup', 'in_use', 'Magdy', 18, 55, 168, 3 * 24 * 60, 'reports'],
   ['Backup 2', 'backup', 'free', null, 6, null, null, 2 * 24 * 60, null],
+  ['Backup 4', 'backup', 'free', null, 33, 100, 51, 2 * 24 * 60, null],
   ['Backup 3', 'backup', 'possibly_free', 'Sameh', 49, 22, 143, 6 * 24 * 60, 'billing'],
 ];
 const accounts = ACC.map(([label, kind, state, pc, , , , , project], i) => ({

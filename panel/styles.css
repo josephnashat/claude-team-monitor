@@ -139,6 +139,7 @@ button.dismiss { background: none; border: 0; color: inherit; padding: 0 .4rem; 
 .acc-name a { font: 700 1.3rem var(--head); color: var(--fg); text-decoration: none; overflow-wrap: anywhere; }
 .acc-name a:hover { text-decoration: underline; }
 .acc-who { color: var(--muted); overflow-wrap: anywhere; }
+.acc-start { font-size: .85rem; font-weight: 700; margin-top: .15rem; }
 .limits { display: grid; grid-template-columns: auto 1fr; gap: .15rem .7rem; margin: .2rem 0 0; font-size: .9rem; font-variant-numeric: tabular-nums; }
 .limits dt { color: var(--muted); }
 .limits dd { margin: 0; color: var(--muted); }
